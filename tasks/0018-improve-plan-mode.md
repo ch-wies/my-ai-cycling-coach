@@ -69,7 +69,7 @@ Automated (new/updated tests, API client mocked — no real API calls):
 - `tests/test_ai_plan_generator.py`, `test_ai_plan_adaptor.py`, `test_ai_chat_session.py`: prompts/system contain the rendered context (availability, events, history summary, answers) and no longer depend on the dropped keys.
 - `tests/test_ui_workers.py`: the new question-round worker emits result/error signals.
 
-Manual (requires real API calls — confirm with the user first, with a cost estimate):
+Manual (requires real API calls — confirm with the user first, with a cost estimate). Deferred to one combined session with story 0017's manual tests, once both stories are implemented:
 1. Start the app with the existing old-format `goals.json`; check the tab shows the quick-edit subset with the converted target event and the window's Background contains the old notes.
 2. Edit FTP in the tab, open the window, change availability, Save & close; check `goals.json` contains both changes.
 3. Fill the window with the real season (brevet as target, later events as context), reach step 5, check the summary reflects actual recent training and the questions are relevant; answer some, skip some.
