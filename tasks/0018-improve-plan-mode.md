@@ -1,0 +1,94 @@
+---
+title: Improve plan mode
+status: ready   # see tasks/WORKFLOW.md for the lifecycle
+release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
+---
+
+## Problem / Context
+
+Currently the plan mode is very rudimentary and only lives in a tab. In practice the comments field is very important to give more context. The planning mode should get a more complete window where the user is guided to give more context about the goals.
+
+Furthermore, the AI agent creating the plan might have questions. So there should also be an interactive way of getting more information from the user that can be used to improve the planning stage.
+
+Both parts are deliberately kept in one story: the question round plugs into the planning window, and designing the window without it would leave a UI that goes out of sync as soon as the questions are added.
+
+### Current state
+
+- The goals form lives in the left panel of `TrainingTab` (`src/ui/training_tab.py`), autosaves to `goals.json` (`GOALS_PATH`), and the field set is registered in `GOAL_FIELDS` (`src/goals.py`), which also renders the "Plan parameters" header via `format_goals_table()`.
+- `generate_plan()` (`src/ai/plan_generator.py`) is a single streamed call with no tools: the planner sees only the form values and never the athlete's activity history.
+- In practice most of the useful context ends up in the free-text `additional_notes` field. The live notes contain: recent break/current form, past achievements (ultra, Istria300), indoor/outdoor constraints, per-weekday vs. weekend duration caps, further season events with dates, and the intended horizon of the plan (only until the first event).
+
+## Acceptance Criteria
+
+<!-- Checklist of concrete, verifiable outcomes. -->
+
+- [ ] A modal planning window, opened from the Training tab, guides the user through the six steps listed under Technical Decisions; each step can be navigated back and forth, and the window can be saved and closed without generating a plan.
+- [ ] Availability is captured per weekday (rest, or max duration in minutes plus indoor / outdoor / either).
+- [ ] Season is captured as a list of events (name, date, priority A/B/C, description) with exactly one marked as the plan target; generation is blocked with a clear message if no target is set or the target date is not in the future.
+- [ ] Reaching the AI review step runs the question-round call (with the read-only activity tools) in a background worker; the step shows a busy state, surfaces errors, and then shows an editable, dated recent-training summary and at most 5 questions, each answerable or skippable.
+- [ ] Generating a plan is only possible after the AI review step has completed in the current planning session.
+- [ ] The review step shows the rendered planning context exactly as it is sent to the model, and generation keeps the existing confirmation before replacing an existing plan.
+- [ ] Plan generation remains a single call without tools; its prompt is built from the shared context renderer, and the plan targets the marked event, scheduling events before it into the plan and treating later events as context only.
+- [ ] The header saved into `plan_original.md`, the adaptor's live profile section and the chat system prompt all use the shared context renderer, so availability, events, background, history summary and answered questions are visible to all three flows.
+- [ ] The Training tab shows only the quick-edit subset: age, weight, current FTP, max HR (editable); target event name, event date, weeks to event, main goal (read-only). Editing them updates only those fields in the store.
+- [ ] Editing in the tab never erases fields that only the window edits (partial updates); after the window closes, the tab reflects the stored values.
+- [ ] An existing `goals.json` in the old format is converted on load: `event_name`/`event_date` become a single event marked as the plan target, `additional_notes` becomes the Background text verbatim; athlete fields keep their keys so the existing activity tools keep working.
+- [ ] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
+
+## Technical Decisions
+
+<!-- Code-related decisions made during drafting, with rationale. -->
+
+- **Single round of clarifying questions.** One call returns a batch of questions; the user answers or skips each; then generation runs. No follow-up rounds — keeps cost predictable and the UI simple.
+- **One shared context renderer for all AI flows.** Plan generation, plan adaptation and chat all render the live planning context (structured fields + Q&A answers) through the same function, consistent with story 0006, so answers given once are visible everywhere.
+- **Plan generation stays a single call without tools.** History-awareness comes from a recent-training summary in the planning context, not from generation querying activities itself. Keeps generation cost bounded and makes what the AI concluded from the history visible and correctable.
+- **The question round reads the history and writes the summary.** The question-round call has the existing read-only activity tools and returns both the questions and a short, dated recent-training summary, which the user can edit in the window. This call always runs when the user reaches the questions step; "skip" means not answering, so a summary always exists and is always reviewable. The summary is dated, and a new planning session re-runs the call rather than reusing an old summary.
+- **Single store, two editors.** The planning context has a single store that both the tab and the window read from and write to. Writes are partial updates (each editor only writes its own fields) — today `_save_goals()` overwrites `goals.json` wholesale from the tab's widgets, which would erase window-only fields. The window is modal; the tab reloads from the store when it closes.
+- **The tab keeps a quick-edit subset.** It keeps only what plausibly changes during a season: age, weight, current FTP, max HR (editable); target event name, event date, weeks to event, main goal (read-only). Everything else (gender, experience level, availability, events, background) is edited in the window only.
+- **Window steps:** 1. Athlete (age, weight, gender, FTP, max HR, experience level) → 2. Availability → 3. Season → 4. Background → 5. AI review (editable history summary + questions) → 6. Review & generate (rendered full context; the existing "regenerate replaces plan" confirmation lives here).
+- **Availability is per weekday**, not weekday/weekend aggregates: for each day, either rest or a max duration in minutes plus indoor / outdoor / either. Which days are available shapes the plan (Tue+Wed vs. Tue+Thu), which aggregates can't express. Replaces `available_hours_per_week` and `sessions_per_week`; both can be derived if a prompt needs them.
+- **Season is an event list with an explicit plan target.** Each event has name, date, priority (A/B/C) and a short description (distance, climbing). One event is marked as the plan target and defines the plan horizon; events before the target are scheduled into the plan, events after it are context only. This lets the plan run to the main event with intermediate events built in, rather than always to the next event. Main goal stays a free-text field in this step.
+- **Mechanical conversion of old `goals.json`, no content restructuring.** On load, `event_name`/`event_date` become one event marked as the plan target and `additional_notes` is copied verbatim into the Background text, so nothing is lost. Splitting the notes into the new structured fields is done by hand by the user.
+- **`goals.json` stays the single store and is extended.** `src/goals.py` becomes the store module: `load_goals()` (including the conversion above) plus a partial-update function; the tab and the window persist only through it.
+  - Kept keys (unchanged names, since `src/ai/tools.py` reads `current_ftp_watts`, `weight_kg`, `max_hr_bpm` directly): `age_years`, `weight_kg`, `gender`, `current_ftp_watts`, `max_hr_bpm`, `experience_level`, `main_goal`.
+  - New keys: `availability` (per weekday), `events` (list, one flagged as plan target), `background` (free text), `history_summary` (text + creation date), `clarifications` (`[{question, rationale, answer}]`).
+  - Dropped keys: `event_name`, `event_date`, `available_hours_per_week`, `sessions_per_week`, `additional_notes`, and the stored derived values `current_date`, `days_until_event`, `weeks_until_event`. The derived values go stale when stored; they are computed from the target event and today's date at render time instead. Prompts that need a plan start date (incl. the session CSV prompts in `plan_generator.py` and `plan_adaptor.py`) get it from the same computation, and the plan header records the generation date.
+- **Question round = adaptor-style tool loop plus a terminal tool.** Same streamed tool-use loop pattern as `adapt_plan()` (cache breakpoint handling, `stop_reason` checks), with the read-only activity tools plus one extra tool `submit_planning_review(history_summary, questions[])`; the loop ends when the model calls it. Gives a structured, validated result without parsing free text. Max 5 questions.
+- **Shared context renderer replaces `format_goals_table()`.** One function renders the full planning context as Markdown: athlete, availability (table), season (target highlighted), background, history summary, Q&A. Used by the generation prompt, the `plan_original.md` header, adaptor and chat live context, and the review step.
+- **Planning session semantics.** Each opening of the window is a planning session working on a copy of the stored context; "Save & close" or generating persists it, "Cancel" discards it. The question-round call runs the first time step 5 is reached in a session and is not re-run on back/forth navigation; a "Re-run" button in step 5 lets the user refresh it after changing earlier steps. A new run replaces the previous summary and clarifications.
+
+## Test Plan
+
+<!-- How to verify the implementation once done: manual steps and/or
+     specific automated tests to add/run. -->
+
+Automated (new/updated tests, API client mocked — no real API calls):
+- `tests/test_goals.py`: partial update leaves other keys untouched; conversion of an old-format `goals.json` (event → target event, notes → background, athlete keys unchanged); derived values (weeks/days to event, plan start) computed from the target event.
+- Renderer tests: each section rendered; empty/missing sections omitted; target event highlighted; Q&A with skipped answers rendered sensibly.
+- Question round (`tests/test_ai_*`): loop executes activity tools, ends on `submit_planning_review`, returns summary + questions; more than 5 questions is rejected/truncated; unexpected `stop_reason` raises.
+- `tests/test_ai_plan_generator.py`, `test_ai_plan_adaptor.py`, `test_ai_chat_session.py`: prompts/system contain the rendered context (availability, events, history summary, answers) and no longer depend on the dropped keys.
+- `tests/test_ui_workers.py`: the new question-round worker emits result/error signals.
+
+Manual (requires real API calls — confirm with the user first, with a cost estimate):
+1. Start the app with the existing old-format `goals.json`; check the tab shows the quick-edit subset with the converted target event and the window's Background contains the old notes.
+2. Edit FTP in the tab, open the window, change availability, Save & close; check `goals.json` contains both changes.
+3. Fill the window with the real season (brevet as target, later events as context), reach step 5, check the summary reflects actual recent training and the questions are relevant; answer some, skip some.
+4. Check step 6 shows the full context; generate; check the plan respects per-weekday availability, ends at the target event, and `plan_original.md` has the new header.
+5. Run plan adaptation and ask the chat a question that depends on an answered clarification; check both see the context.
+6. Cancel the window after edits; check nothing was persisted.
+
+## Out of Scope
+
+<!-- Explicit non-goals, to prevent scope creep during implementation. -->
+
+- Giving plan generation itself tool access (history comes via the summary instead).
+- Follow-up question rounds or a free-form chat with the planner.
+- Restructuring the existing notes content automatically (user does this by hand).
+- intervals.icu session sync and plan upload (story 0017).
+- Changes to how the adaptor decides on adaptations beyond consuming the new context.
+
+## Implementation Notes
+
+<!-- Filled in during/after implementation, not during drafting. What was
+     actually built, especially where it deviates from Technical
+     Decisions and why, plus any concrete results worth recording. -->
