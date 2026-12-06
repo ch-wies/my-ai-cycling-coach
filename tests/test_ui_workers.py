@@ -1,109 +1,171 @@
 """Tests for src/ui/workers.py — QThread.run() is a plain method, callable directly."""
 
-from unittest.mock import patch
+from contextlib import ExitStack
+from unittest.mock import Mock, patch
 
-from src.ui.workers import PlanAdaptorWorker
+from src.ai.planning_review import PlanningReview
+from src.ui.workers import (
+    CalendarSyncWorker,
+    PlanAdaptorWorker,
+    PlanGeneratorWorker,
+    PlanningReviewWorker,
+)
 
 
 class TestPlanAdaptorWorker:
-    def test_session_csv_failure_does_not_prevent_finished_from_firing(self) -> None:
-        captured: dict = {}
+    def _run(self, **overrides: object) -> list[str]:
+        events: list[str] = []
         worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.finished.connect(lambda plan: captured.setdefault("finished", plan))
-        worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
-
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", side_effect=RuntimeError("boom")),
-        ):
+        worker.finished.connect(lambda plan: events.append(f"finished:{plan}"))
+        worker.error_occurred.connect(lambda err: events.append(f"error:{err}"))
+        worker.sessions_failed.connect(lambda: events.append("sessions_failed"))
+        worker.upload_failed.connect(lambda err: events.append(f"upload_failed:{err}"))
+        mocks = {
+            "sync_calendar": Mock(return_value={}),
+            "adapt_plan": Mock(return_value="plan"),
+            "adapt_sessions": Mock(return_value=[]),
+            "upload_current_sessions": Mock(return_value=0),
+        }
+        mocks.update(overrides)  # type: ignore[arg-type]
+        with ExitStack() as stack:
+            for name, mock in mocks.items():
+                stack.enter_context(patch(f"src.ui.workers.{name}", mock))
             worker.run()
+        return events
 
-        assert captured == {"finished": "the adapted plan"}
+    def test_success_emits_only_finished(self) -> None:
+        assert self._run() == ["finished:plan"]
 
-    def test_session_csv_failure_emits_sessions_failed_after_finished(self) -> None:
-        call_order: list[str] = []
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.finished.connect(lambda plan: call_order.append("finished"))
-        worker.sessions_failed.connect(lambda: call_order.append("sessions_failed"))
+    def test_syncs_before_adapting(self) -> None:
+        manager = Mock()
+        manager.sync.return_value = {}
+        manager.adapt.return_value = "plan"
+        self._run(sync_calendar=manager.sync, adapt_plan=manager.adapt)
+        assert [c[0] for c in manager.mock_calls][:2] == ["sync", "adapt"]
 
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", side_effect=RuntimeError("boom")),
-        ):
-            worker.run()
-
-        # finished must fire first so the adapted plan is on screen before
-        # the (modal, blocking) sessions_failed warning appears.
-        assert call_order == ["finished", "sessions_failed"]
-
-    def test_session_csv_success_does_not_emit_sessions_failed(self) -> None:
-        captured: list[str] = []
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.sessions_failed.connect(lambda: captured.append("sessions_failed"))
-
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", return_value=("csv text", 0)),
-        ):
-            worker.run()
-
-        assert captured == []
-
-    def test_dropped_rows_emit_sessions_incomplete_after_finished(self) -> None:
-        call_order: list[str] = []
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.finished.connect(lambda plan: call_order.append("finished"))
-        worker.sessions_incomplete.connect(
-            lambda n: call_order.append(f"sessions_incomplete:{n}")
+    def test_sync_failure_aborts_adaptation(self) -> None:
+        adapt = Mock()
+        events = self._run(
+            sync_calendar=Mock(side_effect=RuntimeError("offline")), adapt_plan=adapt
         )
+        assert events == ["error:offline"]
+        adapt.assert_not_called()
 
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", return_value=("csv text", 2)),
-        ):
-            worker.run()
+    def test_session_failure_emits_sessions_failed_after_finished_and_skips_upload(
+        self,
+    ) -> None:
+        upload = Mock()
+        events = self._run(
+            adapt_sessions=Mock(side_effect=RuntimeError("boom")),
+            upload_current_sessions=upload,
+        )
+        # finished must fire first so the adapted plan is on screen before
+        # the (modal, blocking) warning appears.
+        assert events == ["finished:plan", "sessions_failed"]
+        upload.assert_not_called()
 
-        assert call_order == ["finished", "sessions_incomplete:2"]
-
-    def test_no_dropped_rows_does_not_emit_sessions_incomplete(self) -> None:
-        captured: list[int] = []
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.sessions_incomplete.connect(lambda n: captured.append(n))
-
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", return_value=("csv text", 0)),
-        ):
-            worker.run()
-
-        assert captured == []
-
-    def test_session_csv_failure_does_not_emit_sessions_incomplete(self) -> None:
-        captured: list[int] = []
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.sessions_incomplete.connect(lambda n: captured.append(n))
-
-        with (
-            patch("src.ui.workers.adapt_plan", return_value="the adapted plan"),
-            patch("src.ui.workers.adapt_sessions", side_effect=RuntimeError("boom")),
-        ):
-            worker.run()
-
-        assert captured == []
+    def test_upload_failure_keeps_plan_and_warns(self) -> None:
+        events = self._run(
+            upload_current_sessions=Mock(side_effect=RuntimeError("503"))
+        )
+        assert events == ["finished:plan", "upload_failed:503"]
 
     def test_plan_adaptation_failure_still_reports_error(self) -> None:
+        adapt_sessions = Mock()
+        events = self._run(
+            adapt_plan=Mock(side_effect=RuntimeError("adapt failed")),
+            adapt_sessions=adapt_sessions,
+        )
+        assert events == ["error:adapt failed"]
+        adapt_sessions.assert_not_called()
+
+
+class TestPlanGeneratorWorker:
+    def _run(self, **overrides: object) -> list[str]:
+        events: list[str] = []
+        worker = PlanGeneratorWorker({}, activity_client=None)  # type: ignore[arg-type]
+        worker.finished.connect(lambda plan: events.append(f"finished:{plan}"))
+        worker.error_occurred.connect(lambda err: events.append(f"error:{err}"))
+        worker.upload_failed.connect(lambda err: events.append(f"upload_failed:{err}"))
+        mocks = {
+            "generate_plan": Mock(return_value="plan"),
+            "generate_sessions": Mock(return_value=[]),
+            "clear_derived_plan_data": Mock(),
+            "upload_current_sessions": Mock(return_value=0),
+            "sync_calendar": Mock(return_value={}),
+        }
+        mocks.update(overrides)  # type: ignore[arg-type]
+        with ExitStack() as stack:
+            for name, mock in mocks.items():
+                stack.enter_context(patch(f"src.ui.workers.{name}", mock))
+            worker.run()
+        return events
+
+    def test_success_uploads_and_emits_finished(self) -> None:
+        upload = Mock(return_value=3)
+        assert self._run(upload_current_sessions=upload) == ["finished:plan"]
+        upload.assert_called_once()
+
+    def test_upload_failure_keeps_plan_and_warns(self) -> None:
+        events = self._run(
+            upload_current_sessions=Mock(side_effect=RuntimeError("401"))
+        )
+        assert events == ["finished:plan", "upload_failed:401"]
+
+    def test_generation_failure_reports_error_without_upload(self) -> None:
+        upload = Mock()
+        events = self._run(
+            generate_plan=Mock(side_effect=RuntimeError("api down")),
+            upload_current_sessions=upload,
+        )
+        assert events == ["error:api down"]
+        upload.assert_not_called()
+
+
+class TestCalendarSyncWorker:
+    def test_emits_snapshot_on_success(self) -> None:
         captured: dict = {}
-        worker = PlanAdaptorWorker(activity_client=None)  # type: ignore[arg-type]
-        worker.finished.connect(lambda plan: captured.setdefault("finished", plan))
+        worker = CalendarSyncWorker(activity_client=None)  # type: ignore[arg-type]
+        worker.finished.connect(lambda snap: captured.setdefault("finished", snap))
+        worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
+        with patch("src.ui.workers.sync_calendar", return_value={"sessions": []}):
+            worker.run()
+        assert captured == {"finished": {"sessions": []}}
+
+    def test_emits_error_on_failure(self) -> None:
+        captured: dict = {}
+        worker = CalendarSyncWorker(activity_client=None)  # type: ignore[arg-type]
+        worker.finished.connect(lambda snap: captured.setdefault("finished", snap))
+        worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
+        with patch(
+            "src.ui.workers.sync_calendar", side_effect=RuntimeError("unreachable")
+        ):
+            worker.run()
+        assert captured == {"error": "unreachable"}
+
+
+class TestPlanningReviewWorker:
+    def test_emits_review_on_success(self) -> None:
+        captured: dict = {}
+        review = PlanningReview(history_summary="summary", questions=[])
+        worker = PlanningReviewWorker({}, activity_client=None)  # type: ignore[arg-type]
+        worker.finished.connect(lambda r: captured.setdefault("finished", r))
         worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
 
-        with (
-            patch(
-                "src.ui.workers.adapt_plan", side_effect=RuntimeError("adapt failed")
-            ),
-            patch("src.ui.workers.adapt_sessions") as mock_adapt_sessions,
+        with patch("src.ui.workers.run_planning_review", return_value=review):
+            worker.run()
+
+        assert captured == {"finished": review}
+
+    def test_emits_error_on_failure(self) -> None:
+        captured: dict = {}
+        worker = PlanningReviewWorker({}, activity_client=None)  # type: ignore[arg-type]
+        worker.finished.connect(lambda r: captured.setdefault("finished", r))
+        worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
+
+        with patch(
+            "src.ui.workers.run_planning_review", side_effect=RuntimeError("boom")
         ):
             worker.run()
 
-        assert captured == {"error": "adapt failed"}
-        mock_adapt_sessions.assert_not_called()
+        assert captured == {"error": "boom"}

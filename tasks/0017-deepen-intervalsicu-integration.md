@@ -1,6 +1,6 @@
 ---
 title: Deepen intervals.icu integration
-status: ready   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6       # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -93,3 +93,100 @@ Manual (real intervals.icu writes, and API calls for generation/adaptation, whic
 <!-- Filled in during/after implementation, not during drafting. What was
      actually built, especially where it deviates from Technical
      Decisions and why, plus any concrete results worth recording. -->
+
+Implemented as drafted, built on the probe results below. Every decision the story did not spell out is listed under "Decisions not in the Technical Decisions" or "Deviations".
+
+**Probe results** (`python -m scripts.probe_intervals_events`, run against the real account on 2026-12-06, with your approval)
+- Events (`GET /athlete/{id}/events`) carry `external_id` and **`paired_activity_id` directly**. Pairing is therefore read from the event listing itself.
+- Activities carry `paired_event_id` (the reverse link); it is only used indirectly (see below).
+- `POST /events/bulk?upsert=true` works with the personal API key.
+- `PUT /events/bulk-delete` with `[{"external_id": …}]` works and returns `{"eventsDeleted": n}`.
+- A test event on 2030-01-01 (`aicoach-probe-1`) was created, listed back and deleted.
+- The existing `plan-*` events show real moves (e.g. `plan-2026-11-17` now sits on 2026-11-16). This confirmed the need for the collision guard below.
+
+**What was built**
+- `src/constants.py`:
+  - `SESSIONS_ORIGINAL_PATH` → `sessions_original.json`.
+  - New: `SESSIONS_CURRENT_PATH`, `CALENDAR_SNAPSHOT_PATH`, `EXTERNAL_ID_PREFIX = "aicoach-"`.
+  - Removed: `SESSIONS_ADAPTED_PATH`, `SESSIONS_LOG_PATH`.
+- `src/data/intervals_api.py`:
+  - `list_events`, `upsert_events`, `delete_events` (by `external_id`), sharing a `_request` helper that raises `IntervalsClientError` on network errors and non-2xx responses. An empty upsert or delete makes no request.
+  - `_normalize_activity` keeps `paired_event_id`.
+- `src/ai/session_list.py` (new):
+  - The `submit_sessions` tool schema and `build_sessions_prompt()`, which replaces the CSV prompt and teaches the workout syntax with one example.
+  - `validate_sessions()`: type and ISO-date checks, positive duration, bool rejected as int; violations raise `ValueError`. The result is sorted by date.
+  - `request_sessions()`: forced `tool_choice`, and any stop_reason other than `tool_use` raises.
+- Generation and adaptation:
+  - `generate_sessions()` writes `sessions_original.json` and `sessions_current.json` (`uploaded: false`).
+  - `adapt_sessions()` keeps only sessions dated ≥ today and writes `sessions_current.json` (`uploaded: false`); its plan start still comes from `plan_generated_on()` (story 0018).
+  - `_extract_csv`, `_splice_past_sessions` and `_drop_malformed_rows` are removed.
+- `src/data/calendar.py` (new):
+  - Session file I/O.
+  - `assign_external_ids`, `session_to_event`, `replace_future_events`, `upload_current_sessions`.
+  - `sync_calendar`, `load_snapshot`, `session_status`.
+- Consumers:
+  - The adaptor's `_build_log_section(today)` and the chat's `_build_session_table()` read the snapshot.
+  - The adaptor prompt now refers to paired activities instead of completion dates.
+- Workers:
+  - New `CalendarSyncWorker`.
+  - `PlanGeneratorWorker` takes the activity client and uploads, then syncs, after generation.
+  - `PlanAdaptorWorker` syncs first, then adapts, then uploads and syncs.
+  - New `upload_failed(str)` signal on both.
+  - `sessions_incomplete` is removed (schema validation replaces the dropped-row handling).
+- Training tab:
+  - The Sessions table comes from the snapshot: Date, Week, Phase, Session, Duration, Status, Activity date. It is read-only, rows are coloured by status, and the detail pane shows the description (purpose + workout).
+  - A "Sync with intervals.icu" button and a sync status label.
+  - Sync runs at startup.
+  - Completed/Comment columns, log load/save, prefill and row-colour refresh are removed.
+- `scripts/probe_intervals_events.py` (new). README updated.
+
+**Decisions not in the Technical Decisions**
+- **Pending-upload flag, single Sync button** (discussed with you):
+  - `sessions_current.json` is `{"uploaded": bool, "sessions": […]}`. Generation and adaptation write it with `false`; a successful upload flips it to `true`. The flag survives restarts.
+  - Sync uploads first only while `uploaded` is false, then always pulls.
+  - If every Sync re-uploaded, it would reset workouts you moved in intervals.icu.
+- **Sync window** (discussed with you): from the first session date in `sessions_original.json` to the last session date in `sessions_current.json` + 60 days (`SYNC_MARGIN_DAYS`).
+  - It falls back to whichever file exists.
+  - With no local sessions, the snapshot is empty and no request is made.
+  - After a regeneration, the previous plan's sessions fall outside the window and leave the table; their events stay untouched in intervals.icu.
+- **Week/phase are not intervals.icu fields.** The snapshot joins them from the local files by `external_id` (current wins over original).
+  - After an upload, `sessions_current.json` stores the `external_id` actually used, so the join stays correct even when the collision guard renumbers a session.
+  - A workout moved in intervals.icu shows its new date and keeps its week.
+- **Paired-activity date:** activities are listed from the window start only when at least one event is paired, and matched by the event's `paired_activity_id`.
+- **Replace step and the replace window:** the replace step lists app events from today − 60 days to the last new session + 60 days.
+  - "Kept" means past or paired; "replaceable" means unpaired and dated ≥ today.
+  - Sessions dated before today are never uploaded.
+- **After an upload, `sessions_current.json` holds only the uploaded sessions**: those dated ≥ today, minus today's when today's app event is already paired.
+  - If a failed upload is only retried days later, sessions dated before the retry day are not uploaded. In that case they were missed while offline anyway.
+- **An adaptor sync failure aborts the adaptation** with an error. Without intervals.icu there are no activities to analyse and the upload would fail too.
+- **Ordering in the workers:** `finished` is emitted before `upload_failed` / `sessions_failed`, so the plan is on screen before the modal warning. A failed session list skips the upload, so intervals.icu keeps the previous sessions.
+- `clear_derived_plan_data()` also deletes the old calendar snapshot, so the previous plan's state isn't shown before the first sync of the new plan.
+- **Concurrency:** while a sync runs, Plan…, Adapt and Sync are disabled (via a `_syncing` flag, not `QThread.isRunning()`, which can still be true when the finished signal arrives). Sync is refused while generation or adaptation is busy.
+- **Layering:** the session-file I/O lives in `src/data/calendar.py` (the AI module imports it), not in `src/ai/`, so the data layer doesn't depend on the AI layer.
+- **Truncation check:** `_raise_if_truncated` stays as it was for plan generation (expects `end_turn`). `request_sessions()` has its own check, which expects `tool_use` from the forced call.
+
+**Deviations**
+- **`external_id` collision guard.** The story assumed past or paired events "never collide with future dates". That doesn't hold once workouts are moved: an event planned for a future date, moved to a past day and ridden, keeps the id of its original date, and a new session on that date would upsert over it.
+  - `assign_external_ids()` therefore takes the ids of kept events as `taken` and uses the next free `<n>` (e.g. `aicoach-2026-12-08-2`).
+  - This is also why the replace step lists 60 days back, not just from today.
+
+**Verification**
+- `ruff check .`, `ruff format .`, `mypy ./`, `pytest`: all pass (419 tests).
+- New test files:
+  - `tests/test_calendar.py`: mapping, ids per day and skipping taken ids, the replace rules (incl. delete before upsert, paired today, moved kept event), the sync snapshot (pairing, activity date, week join, range, pending upload retried or not, unreachable API keeps the snapshot), statuses.
+  - `tests/test_ai_session_list.py`: prompt, schema validation, forced call, truncation.
+- Rewritten tests:
+  - Adaptor tests (snapshot log section, tool-call sessions keep ≥ today and mark the upload pending, truncation, plan start anchoring).
+  - Chat tests (session table from the snapshot).
+  - Generator tests (`generate_sessions` files, `clear_derived_plan_data`).
+  - `tests/test_intervals_api.py` (event request shapes and errors).
+  - `tests/test_ui_workers.py` (sync worker, sync before adapting, upload failure keeps the plan, sync failure aborts).
+- Headless UI smoke test (offscreen Qt, temporary files, intervals.icu faked):
+  - Table statuses, activity date and the description pane are correct.
+  - A moved event shows its new date and keeps its week.
+  - Buttons are locked during the sync and re-enabled after it.
+  - An offline sync keeps the snapshot and shows the error.
+  - The chat session table is built from the snapshot.
+- `MainWindow` builds with `--test`. There are no new-format session files there yet, so the startup sync makes no request.
+- Manual Test Plan step 1 (the probe) is done (see above). Steps 2–7 (generation and real calendar writes) are **not yet run**; they are deferred to the combined session with story 0018, as the Test Plan says.
+- The old `plan-*` events are still in your intervals.icu calendar. Per the story, you delete them by hand before the first generation (manual step 2).

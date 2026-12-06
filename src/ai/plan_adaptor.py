@@ -1,32 +1,23 @@
 """Plan adaptor agent — compares original plan to recent activities and produces an adapted plan"""
 
-import csv
 import datetime
-import json
 import logging
-from io import StringIO
 from typing import Any
 
 from src.constants import (
     APP_DIR,
     PLAN_ORIGINAL_PATH,
     PLAN_ADAPTED_PATH,
-    SESSIONS_ORIGINAL_PATH,
-    SESSIONS_ADAPTED_PATH,
+    SESSIONS_CURRENT_PATH,
     AI_MODEL,
     ACTIVITY_HISTORY_WEEKS,
-    SESSIONS_LOG_PATH,
 )
+from src.data.calendar import load_snapshot, save_sessions, session_status
 from src.data.intervals_api import IntervalsClient
-from src.goals import format_goals_table, load_goals
+from src.goals import load_goals, render_planning_context
 from .client import get_client
-from .plan_generator import (
-    _SESSIONS_SYSTEM,
-    _build_sessions_prompt,
-    _extract_csv,
-    _extract_text_content,
-    _raise_if_truncated,
-)
+from .plan_generator import plan_generated_on
+from .session_list import build_sessions_prompt, request_sessions
 from .tools import TOOLS, execute_tools
 
 logger = logging.getLogger(__name__)
@@ -49,16 +40,17 @@ Here is the original training plan:
 {original_plan}
 
 {current_profile_section}
-If a "Current athlete profile (live)" section appears above, treat its values as authoritative \
-over the original plan's "Plan parameters" table where the two disagree (e.g. FTP) — the plan's \
-table is a snapshot from when the plan was generated and may be stale.
+If a "Current planning context (live)" section appears above, treat its values as authoritative \
+over the original plan's "Plan parameters" section where the two disagree (e.g. FTP, availability, \
+events) — the plan's parameters are a snapshot from when the plan was generated and may be stale.
 
 {log_section}
 Please:
 1. Use the tools to retrieve recent activities (start with the last {weeks} weeks).
 2. Compare completed workouts against the planned sessions — what was done, what was skipped, \
-and what the current fitness trajectory looks like. Where the session log above records a \
-completion date, use that date to find the matching activity and assess quality.
+and what the current fitness trajectory looks like. The session log above comes from the \
+intervals.icu calendar: where it lists a paired activity, use that activity (id and date) to \
+assess how the session was executed.
 3. Identify 3-5 key observations about adherence and progress.
 4. Produce a complete adapted training plan in Markdown format that retains the original goals \
 but adjusts timing, intensity, and session structure based on what was actually completed.
@@ -70,24 +62,25 @@ Begin the adapted plan with a short "Adaptation Notes" section summarising your 
 the full plan."""
 
 
-def _build_log_section() -> str:
-    try:
-        log = json.loads(SESSIONS_LOG_PATH.read_text())
-    except (OSError, json.JSONDecodeError):
+def _build_log_section(today: datetime.date) -> str:
+    snapshot = load_snapshot()
+    today_iso = today.isoformat()
+    past = [
+        x for x in snapshot.get("sessions") or [] if (x.get("date") or "") <= today_iso
+    ]
+    if not past:
         return ""
-    if not log:
-        return ""
-    lines = ["## Session completion log\n"]
-    for plan_date, entry in sorted(log.items()):
-        completed = entry.get("completed_date", "")
-        comment = entry.get("comment", "")
-        line = (
-            f"- Plan date {plan_date}: completed {completed}"
-            if completed
-            else f"- Plan date {plan_date}: not yet marked complete"
-        )
-        if comment:
-            line += f' — "{comment}"'
+    lines = [
+        f"## Session log (intervals.icu calendar, synced {snapshot.get('synced_at')})\n"
+    ]
+    for session in past:
+        status = session_status(session, today)
+        line = f"- {session.get('date')} {session.get('name')}: {status}"
+        if session.get("activity_id"):
+            line += (
+                f" — paired activity {session['activity_id']}"
+                f" on {session.get('activity_date') or '?'}"
+            )
         lines.append(line)
     return "\n".join(lines) + "\n\n"
 
@@ -96,10 +89,12 @@ def _build_user_prompt(original_plan: str, today: str, goals: dict) -> str:
     return _USER_PROMPT.format(
         today=today,
         original_plan=original_plan,
-        current_profile_section=format_goals_table(
-            goals, "Current athlete profile (live)"
+        current_profile_section=render_planning_context(
+            goals,
+            "Current planning context (live)",
+            datetime.date.fromisoformat(today),
         ),
-        log_section=_build_log_section(),
+        log_section=_build_log_section(datetime.date.fromisoformat(today)),
         weeks=ACTIVITY_HISTORY_WEEKS,
     )
 
@@ -147,8 +142,10 @@ def adapt_plan(activity_client: IntervalsClient) -> str:
 
         if response.stop_reason == "end_turn":
             adapted = _extract_text(response.content)
-            header = format_goals_table(
-                current_goals, "Plan parameters (at adaptation)"
+            header = render_planning_context(
+                current_goals,
+                "Plan parameters (at adaptation)",
+                datetime.date.fromisoformat(today),
             )
             full_adapted = f"{header}\n\n{adapted}" if header else adapted
             APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -181,93 +178,22 @@ def _extract_text(content: list) -> str:
     return "\n".join(block.text for block in content if hasattr(block, "text"))
 
 
-def adapt_sessions(plan_text: str) -> tuple[str, int]:
+def adapt_sessions(plan_text: str) -> list[dict]:
     goals = load_goals()
-    client = get_client()
-    with client.messages.stream(
-        model=AI_MODEL,
-        max_tokens=32768,
-        system=_SESSIONS_SYSTEM,
-        messages=[
-            {"role": "user", "content": _build_sessions_prompt(plan_text, goals)}
-        ],
-    ) as stream:
-        message = stream.get_final_message()
-    _raise_if_truncated(message.stop_reason, "Adapted session list generation")
-
-    raw = _extract_text_content(message.content).strip()
-    csv_text = _extract_csv(raw)
-    spliced, dropped_rows = _splice_past_sessions(csv_text)
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    SESSIONS_ADAPTED_PATH.write_text(spliced)
-    return spliced, dropped_rows
-
-
-def _drop_malformed_rows(rows: list[dict]) -> tuple[list[dict], int]:
-    # A row with an unescaped comma in a free-text field (e.g. description)
-    # gives a column-count mismatch: too many fields overflow into a `None`
-    # key, or too few leave trailing columns as `None`. Either way the
-    # row's fields can be silently shifted/misassigned — e.g. an earlier
-    # comma pushes real cooldown/description text into the overflow while
-    # cooldown/description end up holding what should've been main_set.
-    # Drop the row rather than write plausible-looking but wrong data.
-    clean = [row for row in rows if None not in row and None not in row.values()]
-    return clean, len(rows) - len(clean)
-
-
-def _splice_past_sessions(generated_csv: str) -> tuple[str, int]:
-    generated_reader = csv.DictReader(StringIO(generated_csv))
-    generated_rows = list(generated_reader)
-    if not generated_rows or not generated_reader.fieldnames:
-        return generated_csv, 0
-
-    generated_rows, dropped = _drop_malformed_rows(generated_rows)
-    if dropped:
-        # The raw response is never persisted anywhere else — the Anthropic
-        # SDK's debug logging captures outgoing requests, not response
-        # bodies — so this is the only place the exact malformed row(s) can
-        # be recovered from for diagnosis.
-        logger.warning(
-            "dropped %d malformed row(s) from the freshly generated sessions CSV; "
-            "raw response was:\n%s",
-            dropped,
-            generated_csv,
-        )
-
+    # Week numbers and dates must stay anchored to the original plan's start,
+    # not to the adaptation date.
     try:
-        original_rows = list(
-            csv.DictReader(StringIO(SESSIONS_ORIGINAL_PATH.read_text()))
-        )
-    except (OSError, csv.Error):
-        # Nothing to splice against, so nothing to protect for past dates —
-        # trust the (malformed-filtered) generated CSV wholesale rather than
-        # date-filtering it against an empty "original", which would silently
-        # drop any past-dated rows the model included instead of preserving them.
-        logger.warning(
-            "no usable original sessions CSV to splice against; writing generated CSV as-is"
-        )
-        merged = generated_rows
-    else:
-        original_rows, dropped_past = _drop_malformed_rows(original_rows)
-        if dropped_past:
-            logger.warning(
-                "dropped %d malformed row(s) from the on-disk original sessions CSV",
-                dropped_past,
-            )
-        dropped += dropped_past
-        # A future session's model-generated row always wins; a past
-        # session's row is always taken verbatim from the original — the
-        # model is never trusted to preserve history correctly, no matter
-        # what it outputs.
-        today = datetime.date.today().isoformat()
-        past = [row for row in original_rows if row.get("date", "") < today]
-        future = [row for row in generated_rows if row.get("date", "") >= today]
-        merged = sorted(past + future, key=lambda row: row.get("date", ""))
-
-    buf = StringIO()
-    writer = csv.DictWriter(
-        buf, fieldnames=generated_reader.fieldnames, lineterminator="\n"
+        original_plan = PLAN_ORIGINAL_PATH.read_text()
+    except OSError:
+        original_plan = ""
+    today = datetime.date.today()
+    plan_start = plan_generated_on(original_plan) or today
+    sessions = request_sessions(
+        build_sessions_prompt(plan_text, goals, plan_start),
+        "Adapted session list generation",
     )
-    writer.writeheader()
-    writer.writerows(merged)
-    return buf.getvalue().strip(), dropped
+    # Past sessions live on untouched in intervals.icu; only the future is replaced.
+    future = [s for s in sessions if s["date"] >= today.isoformat()]
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    save_sessions(SESSIONS_CURRENT_PATH, future, uploaded=False)
+    return future

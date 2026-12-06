@@ -1,45 +1,93 @@
 """Tests for src/ai/plan_generator.py — pure helper functions only (no API calls)."""
 
+import datetime
+import json
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from src.ai.plan_generator import (
+    FTP_TEST_MAX_AGE_WEEKS,
     _build_plan_header,
     _build_plan_prompt,
-    _build_sessions_prompt,
-    _extract_csv,
     _extract_text_content,
     _raise_if_truncated,
     clear_derived_plan_data,
+    generate_sessions,
+    plan_generated_on,
 )
 
 
 class TestClearDerivedPlanData:
-    def test_deletes_adapted_plan_sessions_and_log(self, tmp_path: Path) -> None:
+    def test_deletes_adapted_plan_and_snapshot(self, tmp_path: Path) -> None:
         adapted = tmp_path / "plan_adapted.md"
-        sessions = tmp_path / "sessions_adapted.csv"
-        log = tmp_path / "sessions_log.json"
-        for f in (adapted, sessions, log):
+        snapshot = tmp_path / "calendar_snapshot.json"
+        for f in (adapted, snapshot):
             f.write_text("stale")
         with (
             patch("src.ai.plan_generator.PLAN_ADAPTED_PATH", adapted),
-            patch("src.ai.plan_generator.SESSIONS_ADAPTED_PATH", sessions),
-            patch("src.ai.plan_generator.SESSIONS_LOG_PATH", log),
+            patch("src.ai.plan_generator.CALENDAR_SNAPSHOT_PATH", snapshot),
         ):
             clear_derived_plan_data()
         assert not adapted.exists()
-        assert not sessions.exists()
-        assert not log.exists()
+        assert not snapshot.exists()
 
     def test_no_error_when_files_absent(self, tmp_path: Path) -> None:
         with (
             patch("src.ai.plan_generator.PLAN_ADAPTED_PATH", tmp_path / "a.md"),
-            patch("src.ai.plan_generator.SESSIONS_ADAPTED_PATH", tmp_path / "s.csv"),
-            patch("src.ai.plan_generator.SESSIONS_LOG_PATH", tmp_path / "l.json"),
+            patch("src.ai.plan_generator.CALENDAR_SNAPSHOT_PATH", tmp_path / "s.json"),
         ):
             clear_derived_plan_data()  # must not raise
+
+
+class TestGenerateSessions:
+    def test_writes_original_and_current_with_upload_pending(
+        self, tmp_path: Path
+    ) -> None:
+        sessions = [{"date": "2026-12-08", "name": "Endurance"}]
+        original = tmp_path / "sessions_original.json"
+        current = tmp_path / "sessions_current.json"
+        with (
+            patch("src.ai.plan_generator.request_sessions", return_value=sessions),
+            patch("src.ai.plan_generator.SESSIONS_ORIGINAL_PATH", original),
+            patch("src.ai.plan_generator.SESSIONS_CURRENT_PATH", current),
+        ):
+            assert generate_sessions("plan", GOALS) == sessions
+        for path in (original, current):
+            stored = json.loads(path.read_text())
+            assert stored == {"uploaded": False, "sessions": sessions}
+
+
+TODAY = datetime.date(2026, 12, 6)
+
+GOALS = {
+    "main_goal": "Finish the brevet",
+    "current_ftp_watts": 280,
+    "ftp_tested_on": "2026-11-01",
+    "max_hr_bpm": 185,
+    "experience_level": "Intermediate",
+    "availability": {"tue": {"rest": False, "max_minutes": 90, "location": "indoor"}},
+    "events": [
+        {
+            "name": "Spring 200",
+            "date": "2027-01-10",
+            "priority": "B",
+            "description": "",
+            "target": False,
+        },
+        {
+            "name": "Brevet 600",
+            "date": "2027-03-07",
+            "priority": "A",
+            "description": "600 km",
+            "target": True,
+        },
+    ],
+    "background": "No injuries",
+    "history_summary": {"text": "Easy base weeks.", "created_on": "2026-12-06"},
+    "clarifications": [{"question": "Trainer?", "rationale": "r", "answer": "Yes"}],
+}
 
 
 # ---------------------------------------------------------------------------
@@ -48,52 +96,29 @@ class TestClearDerivedPlanData:
 
 
 class TestBuildPlanHeader:
-    def test_contains_all_provided_fields(self) -> None:
-        goals = {
-            "main_goal": "Complete a gran fondo",
-            "event_name": "Oetztaler",
-            "event_date": "2025-08-31",
-            "weeks_until_event": 20,
-            "available_hours_per_week": 10,
-            "current_ftp_watts": 280,
-            "max_hr_bpm": 185,
-            "experience_level": "Intermediate",
-            "additional_notes": "No injuries",
-            "current_date": "2025-04-01",
-        }
-        header = _build_plan_header(goals)
-        assert "Complete a gran fondo" in header
-        assert "Oetztaler" in header
-        assert "2025-08-31" in header
-        assert "20" in header
-        assert "10 h" in header
-        assert "280 W" in header
-        assert "185 bpm" in header
-        assert "Intermediate" in header
+    def test_contains_rendered_context_and_generation_date(self) -> None:
+        header = _build_plan_header(GOALS, TODAY)
+        assert header.startswith("## Plan parameters")
+        assert "Finish the brevet" in header
+        assert "Brevet 600 (plan target)" in header
+        assert "280 W (tested 2026-11-01, 5 weeks ago)" in header
+        assert "| Tuesday | max 90 min, indoor |" in header
         assert "No injuries" in header
-        assert "2025-04-01" in header
+        assert "Easy base weeks." in header
+        assert "**A:** Yes" in header
+        assert "Generated on 2026-12-06." in header
 
-    def test_omits_missing_optional_fields(self) -> None:
-        goals = {"main_goal": "Improve FTP"}
-        header = _build_plan_header(goals)
-        assert "| Event |" not in header
-        assert "| FTP |" not in header
-        assert "| Max HR |" not in header
+    def test_generation_date_is_recoverable(self) -> None:
+        header = _build_plan_header(GOALS, TODAY)
+        assert plan_generated_on(f"{header}\n\nplan body") == TODAY
 
-    def test_is_valid_markdown_table(self) -> None:
-        goals = {"main_goal": "Race"}
-        header = _build_plan_header(goals)
-        assert "| Parameter | Value |" in header
-        assert "|-----------|-------|" in header
+    def test_empty_goals_only_generation_date(self) -> None:
+        assert _build_plan_header({}, TODAY) == "Generated on 2026-12-06."
 
-    def test_ends_with_horizontal_rule(self) -> None:
-        goals = {"main_goal": "Race"}
-        assert _build_plan_header(goals).endswith("---")
 
-    def test_empty_goals_produces_empty_string(self) -> None:
-        # format_goals_table (src/goals.py) returns "" for empty goals; this
-        # never happens in practice since the UI form always sets main_goal.
-        assert _build_plan_header({}) == ""
+class TestPlanGeneratedOn:
+    def test_none_when_missing(self) -> None:
+        assert plan_generated_on("## Plan parameters\n\nno date") is None
 
 
 # ---------------------------------------------------------------------------
@@ -102,89 +127,43 @@ class TestBuildPlanHeader:
 
 
 class TestBuildPlanPrompt:
-    BASE_GOALS = {
-        "main_goal": "Race",
-        "event_name": "Gran Fondo",
-        "event_date": "2025-08-31",
-        "current_date": "2025-04-01",
-        "weeks_until_event": 20,
-        "days_until_event": 140,
-        "available_hours_per_week": 10,
-        "experience_level": "Intermediate",
-    }
+    def test_contains_target_and_dates(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        assert "Plan target: Brevet 600 on 2027-03-07" in prompt
+        assert "13 weeks (91 days)" in prompt
+        assert "Today's date: 2026-12-06" in prompt
 
-    def test_contains_event_and_date(self) -> None:
-        prompt = _build_plan_prompt(self.BASE_GOALS)
-        assert "Gran Fondo" in prompt
-        assert "2025-08-31" in prompt
+    def test_contains_rendered_context(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        assert "| Tuesday | max 90 min, indoor |" in prompt
+        assert "Spring 200" in prompt
+        assert "Easy base weeks." in prompt
+        assert "**Q:** Trainer?" in prompt
 
-    def test_contains_week_and_day_count(self) -> None:
-        prompt = _build_plan_prompt(self.BASE_GOALS)
-        assert "20 weeks" in prompt
-        assert "140 days" in prompt
+    def test_horizon_rules(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        assert "before the target event are part of the plan" in prompt
+        assert "after the target event are context only" in prompt
 
-    def test_excludes_meta_keys_from_athlete_profile(self) -> None:
-        prompt = _build_plan_prompt(self.BASE_GOALS)
-        # These keys are rendered separately and must not appear in the profile block
-        assert "event_name:" not in prompt
-        assert "event_date:" not in prompt
-        assert "current_date:" not in prompt
-        assert "days_until_event:" not in prompt
-        assert "weeks_until_event:" not in prompt
+    def test_ftp_rule_uses_threshold(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        assert FTP_TEST_MAX_AGE_WEEKS == 6
+        assert "more than 6 weeks before the plan start" in prompt
+        assert "within 2 weeks of the target event" in prompt
 
-    def test_includes_athlete_profile_fields(self) -> None:
-        prompt = _build_plan_prompt(self.BASE_GOALS)
-        assert "available_hours_per_week" in prompt
-        assert "experience_level" in prompt
+    def test_unknown_ftp_test_date_rendered(self) -> None:
+        goals = {k: v for k, v in GOALS.items() if k != "ftp_tested_on"}
+        assert "280 W (test date unknown)" in _build_plan_prompt(goals, TODAY)
 
-    def test_fallback_event_name_when_missing(self) -> None:
-        goals = {**self.BASE_GOALS, "event_name": ""}
-        prompt = _build_plan_prompt(goals)
-        assert "target event" in prompt
+    def test_no_legacy_keys_needed(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        for key in ("event_name", "weeks_until_event", "additional_notes"):
+            assert key not in prompt
 
-    def test_empty_values_excluded_from_profile(self) -> None:
-        goals = {**self.BASE_GOALS, "additional_notes": ""}
-        prompt = _build_plan_prompt(goals)
-        assert "additional_notes" not in prompt
-
-
-# ---------------------------------------------------------------------------
-# _build_sessions_prompt
-# ---------------------------------------------------------------------------
-
-
-class TestBuildSessionsPrompt:
-    GOALS = {
-        "current_date": "2025-04-01",
-        "event_date": "2025-08-31",
-        "weeks_until_event": 20,
-    }
-    PLAN = "Week 1: Base training..."
-
-    def test_contains_plan_text(self) -> None:
-        prompt = _build_sessions_prompt(self.PLAN, self.GOALS)
-        assert "Week 1: Base training..." in prompt
-
-    def test_contains_planning_context(self) -> None:
-        prompt = _build_sessions_prompt(self.PLAN, self.GOALS)
-        assert "2025-04-01" in prompt
-        assert "2025-08-31" in prompt
-        assert "20" in prompt
-
-    def test_contains_csv_header_requirement(self) -> None:
-        prompt = _build_sessions_prompt(self.PLAN, self.GOALS)
-        assert (
-            "date,week,phase,type,duration_min,intensity,target_power_pct_ftp" in prompt
-        )
-
-    def test_contains_worked_comma_quoting_example(self) -> None:
-        # A real run generated an unquoted field containing a comma, which
-        # broke column alignment on read. The rule alone ("wrap in quotes if
-        # it contains a comma") wasn't enough — models follow a concrete
-        # example far more reliably than an abstract instruction.
-        prompt = _build_sessions_prompt(self.PLAN, self.GOALS)
-        assert "MUST wrap that" in prompt
-        assert '"3 x 20 min @ 76-90% FTP, then 10 min @ Zone 1 recovery"' in prompt
+    def test_raises_without_target(self) -> None:
+        goals = {**GOALS, "events": []}
+        with pytest.raises(ValueError, match="target"):
+            _build_plan_prompt(goals, TODAY)
 
 
 # ---------------------------------------------------------------------------
@@ -232,36 +211,3 @@ class TestExtractTextContent:
 
     def test_empty_content_returns_empty_string(self) -> None:
         assert _extract_text_content([]) == ""
-
-
-# ---------------------------------------------------------------------------
-# _extract_csv
-# ---------------------------------------------------------------------------
-
-
-class TestExtractCsv:
-    def test_clean_csv_returned_unchanged(self) -> None:
-        csv = "date,week,phase\n2025-04-01,1,Base"
-        assert _extract_csv(csv) == csv
-
-    def test_strips_preamble_before_header(self) -> None:
-        raw = "Here is your CSV:\ndate,week,phase\n2025-04-01,1,Base"
-        result = _extract_csv(raw)
-        assert result.startswith("date,week,phase")
-        assert "Here is your CSV" not in result
-
-    def test_strips_markdown_fence_preamble(self) -> None:
-        raw = "```csv\ndate,week,phase\n2025-04-01,1,Base\n```"
-        result = _extract_csv(raw)
-        assert result.startswith("date,week,phase")
-
-    def test_preserves_all_data_rows(self) -> None:
-        raw = "Preamble\ndate,week,phase\nrow1\nrow2\nrow3"
-        result = _extract_csv(raw)
-        assert "row1" in result
-        assert "row2" in result
-        assert "row3" in result
-
-    def test_returns_raw_when_no_header_found(self) -> None:
-        raw = "no csv header here"
-        assert _extract_csv(raw) == raw
