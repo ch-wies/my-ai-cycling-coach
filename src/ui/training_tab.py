@@ -132,7 +132,7 @@ class TrainingTab(QWidget):
 
         self.label_target = QLabel()
         self.label_target.setWordWrap(True)
-        form.addRow("Target event:", self.label_target)
+        form.addRow("Plan target:", self.label_target)
         self.label_event_date = QLabel()
         form.addRow("Event date:", self.label_event_date)
         self.label_weeks = QLabel()
@@ -303,6 +303,15 @@ class TrainingTab(QWidget):
         if not PLAN_ORIGINAL_PATH.exists():
             QMessageBox.warning(
                 self, "No Plan", "Generate a training plan first before adapting it."
+            )
+            return
+        # Checked before the worker starts, so no paid call runs without a target.
+        if plan_dates(load_goals(), date.today()) is None:
+            QMessageBox.warning(
+                self,
+                "No Plan Target",
+                "Set a plan target in Plan… first — the adapted plan needs a date "
+                "to plan toward.",
             )
             return
 

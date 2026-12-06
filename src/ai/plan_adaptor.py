@@ -55,8 +55,8 @@ assess how the session was executed.
 4. Produce a complete adapted training plan in Markdown format that retains the original goals \
 but adjusts timing, intensity, and session structure based on what was actually completed.
 
-IMPORTANT: Only modify sessions scheduled for {today} or later. Sessions before today are \
-history — include them in your analysis but do not change their prescriptions.
+IMPORTANT: Only modify sessions scheduled for {tomorrow} or later. Sessions on or before today \
+({today}) are history — include them in your analysis but do not change their prescriptions.
 
 Begin the adapted plan with a short "Adaptation Notes" section summarising your findings before \
 the full plan."""
@@ -88,6 +88,9 @@ def _build_log_section(today: datetime.date) -> str:
 def _build_user_prompt(original_plan: str, today: str, goals: dict) -> str:
     return _USER_PROMPT.format(
         today=today,
+        tomorrow=(
+            datetime.date.fromisoformat(today) + datetime.timedelta(days=1)
+        ).isoformat(),
         original_plan=original_plan,
         current_profile_section=render_planning_context(
             goals,
@@ -187,13 +190,15 @@ def adapt_sessions(plan_text: str) -> list[dict]:
     except OSError:
         original_plan = ""
     today = datetime.date.today()
-    plan_start = plan_generated_on(original_plan) or today
+    planning_date = plan_generated_on(original_plan) or today
     sessions = request_sessions(
-        build_sessions_prompt(plan_text, goals, plan_start),
+        build_sessions_prompt(plan_text, goals, planning_date),
         "Adapted session list generation",
     )
-    # Past sessions live on untouched in intervals.icu; only the future is replaced.
-    future = [s for s in sessions if s["date"] >= today.isoformat()]
+    # Today and the past live on untouched in intervals.icu; only sessions from
+    # tomorrow on are replaced.
+    tomorrow = (today + datetime.timedelta(days=1)).isoformat()
+    future = [s for s in sessions if s["date"] >= tomorrow]
     APP_DIR.mkdir(parents=True, exist_ok=True)
     save_sessions(SESSIONS_CURRENT_PATH, future, uploaded=False)
     return future

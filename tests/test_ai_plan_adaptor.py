@@ -296,8 +296,8 @@ class TestAdaptSessionsPlanStart:
             adapt_sessions("adapted plan text")
         call = client.messages.stream_calls[0]
         prompt = call["messages"][0]["content"]
-        assert "Plan start date: 2026-11-29" in prompt
-        assert "Event date: 2027-03-07" in prompt
+        assert "Plan start date: 2026-11-30" in prompt
+        assert "Plan target date: 2027-03-07" in prompt
         assert call["tool_choice"] == {"type": "tool", "name": "submit_sessions"}
 
 
@@ -439,10 +439,16 @@ def _session(date: str, name: str = "Endurance") -> dict:
 class TestAdaptSessions:
     def _run(self, tmp_path: Path, response: _FakeResponse) -> tuple[list[dict], Path]:
         current_path = tmp_path / "sessions_current.json"
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text(
+            json.dumps(
+                {"events": [{"name": "Far", "date": "2099-01-01", "target": True}]}
+            )
+        )
         with (
             patch("src.ai.plan_adaptor.SESSIONS_CURRENT_PATH", current_path),
             patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
-            patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
+            patch("src.goals.GOALS_PATH", goals_path),
             patch(
                 "src.ai.session_list.get_client",
                 return_value=_FakeClient(response=response),
@@ -451,7 +457,7 @@ class TestAdaptSessions:
             result = adapt_sessions("adapted plan text")
         return result, current_path
 
-    def test_keeps_only_sessions_from_today_and_marks_upload_pending(
+    def test_keeps_only_sessions_from_tomorrow_and_marks_upload_pending(
         self, tmp_path: Path
     ) -> None:
         today = datetime.date.today()
@@ -465,10 +471,11 @@ class TestAdaptSessions:
             ]
         )
         result, current_path = self._run(tmp_path, response)
-        assert [s["name"] for s in result] == ["Today", "Future"]
+        # Plans start the day after planning: today's session is history too.
+        assert [s["name"] for s in result] == ["Future"]
         stored = json.loads(current_path.read_text())
         assert stored["uploaded"] is False
-        assert [s["name"] for s in stored["sessions"]] == ["Today", "Future"]
+        assert [s["name"] for s in stored["sessions"]] == ["Future"]
 
     def test_raises_when_response_truncated(self, tmp_path: Path) -> None:
         # Regression (story 0010): a real run hit max_tokens partway through a

@@ -5,10 +5,13 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from src.goals import (
     load_goals,
     plan_dates,
     render_planning_context,
+    require_plan_dates,
     target_event,
     update_goals,
 )
@@ -150,10 +153,11 @@ class TestPlanDates:
         }
         dates = plan_dates(goals, TODAY)
         assert dates is not None
-        assert dates.start == TODAY
+        # Plans start the day after planning.
+        assert dates.start == datetime.date(2026, 12, 7)
         assert dates.event == datetime.date(2027, 3, 7)
-        assert dates.days == 91
-        assert dates.weeks == 13
+        assert dates.days == 90
+        assert dates.weeks == 12
 
     def test_weeks_at_least_one(self) -> None:
         goals = {"events": [{"name": "A", "date": "2026-12-08", "target": True}]}
@@ -164,6 +168,16 @@ class TestPlanDates:
         goals = {"events": [{"name": "A", "date": "2027-03-07", "target": False}]}
         assert plan_dates(goals, TODAY) is None
         assert target_event(goals) is None
+
+    def test_require_plan_dates_returns_name_and_dates(self) -> None:
+        goals = {"events": [{"name": "A", "date": "2027-03-07", "target": True}]}
+        name, dates = require_plan_dates(goals, TODAY)
+        assert name == "A"
+        assert dates.start == datetime.date(2026, 12, 7)
+
+    def test_require_plan_dates_raises_without_target(self) -> None:
+        with pytest.raises(ValueError, match="plan target"):
+            require_plan_dates({"events": []}, TODAY)
 
     def test_none_with_invalid_date(self) -> None:
         goals = {"events": [{"name": "A", "date": "", "target": True}]}
@@ -245,7 +259,9 @@ class TestRenderPlanningContext:
         assert "**Brevet 600 (plan target)**" in text
         assert text.index("Spring 200") < text.index("Brevet 600")
         assert "Main goal: Finish the brevet" in text
-        assert "Target event in 22 weeks" in text
+        assert (
+            "Plan target in 22 weeks (159 days from the plan start 2026-12-07)" in text
+        )
 
     def test_background_summary_and_clarifications(self) -> None:
         text = render_planning_context(FULL_GOALS, "T", TODAY)

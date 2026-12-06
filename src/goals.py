@@ -103,13 +103,26 @@ def _parse_date(value: Any) -> datetime.date | None:
         return None
 
 
-def plan_dates(goals: dict, today: datetime.date) -> PlanDates | None:
+def plan_dates(goals: dict, planning_date: datetime.date) -> PlanDates | None:
     event = target_event(goals)
     event_date = _parse_date(event.get("date")) if event else None
     if event_date is None:
         return None
-    days = (event_date - today).days
-    return PlanDates(start=today, event=event_date, days=days, weeks=max(days // 7, 1))
+    # Plans never schedule or change anything on the planning day itself, so a
+    # workout already ridden (or about to be) that day is never overwritten.
+    start = planning_date + datetime.timedelta(days=1)
+    days = (event_date - start).days
+    return PlanDates(start=start, event=event_date, days=days, weeks=max(days // 7, 1))
+
+
+def require_plan_dates(
+    goals: dict, planning_date: datetime.date
+) -> tuple[str, PlanDates]:
+    dates = plan_dates(goals, planning_date)
+    event = target_event(goals)
+    if dates is None or event is None:
+        raise ValueError("No plan target with a valid date is set.")
+    return event.get("name") or "plan target", dates
 
 
 def _ftp_line(goals: dict, today: datetime.date) -> str | None:
@@ -179,7 +192,8 @@ def _season_section(goals: dict, today: datetime.date) -> str:
         if dates:
             lines.append("")
             lines.append(
-                f"Target event in {dates.weeks} weeks ({dates.days} days from {today.isoformat()})."
+                f"Plan target in {dates.weeks} weeks ({dates.days} days from the plan "
+                f"start {dates.start.isoformat()})."
             )
     if not lines:
         return ""

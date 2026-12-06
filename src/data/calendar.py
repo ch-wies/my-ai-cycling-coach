@@ -89,24 +89,23 @@ def _is_app_event(event: dict) -> bool:
 def replace_future_events(
     client: IntervalsClient, sessions: list[dict], today: datetime.date
 ) -> list[dict]:
-    today_iso = today.isoformat()
-    future = [s for s in sessions if s["date"] >= today_iso]
+    # Plans start the day after planning: today's and past events are never
+    # touched, so a workout already ridden today can't be overwritten.
+    first = today + datetime.timedelta(days=1)
+    first_iso = first.isoformat()
+    future = [s for s in sessions if s["date"] >= first_iso]
     newest = max(
-        [datetime.date.fromisoformat(s["date"]) for s in future] + [today]
+        [datetime.date.fromisoformat(s["date"]) for s in future] + [first]
     ) + datetime.timedelta(days=SYNC_MARGIN_DAYS)
     oldest = today - datetime.timedelta(days=SYNC_MARGIN_DAYS)
 
     app_events = [e for e in client.list_events(oldest, newest) if _is_app_event(e)]
-    # Past and paired events record history, so they are never touched.
     replaceable = [
         e
         for e in app_events
-        if _event_date(e) >= today_iso and not e.get("paired_activity_id")
+        if _event_date(e) >= first_iso and not e.get("paired_activity_id")
     ]
     kept = [e for e in app_events if e not in replaceable]
-    if any(_event_date(e) == today_iso and e.get("paired_activity_id") for e in kept):
-        # Today's session has already been ridden; don't add a second one.
-        future = [s for s in future if s["date"] != today_iso]
 
     client.delete_events([str(e["external_id"]) for e in replaceable])
     assigned = assign_external_ids(future, {str(e["external_id"]) for e in kept})

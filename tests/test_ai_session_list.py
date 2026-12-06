@@ -106,19 +106,21 @@ class TestBuildSessionsPrompt:
 
     def test_contains_planning_context(self) -> None:
         prompt = build_sessions_prompt(self.PLAN, GOALS, TODAY)
-        assert "Plan start date: 2026-12-06" in prompt
-        assert "Event date: 2027-03-07" in prompt
-        assert "Total weeks: 13" in prompt
+        # Plans start the day after planning.
+        assert "Plan start date: 2026-12-07" in prompt
+        assert "no session before that date" in prompt
+        assert "Plan target date: 2027-03-07" in prompt
+        assert "Total weeks: 12" in prompt
 
     def test_plan_start_drives_week_count(self) -> None:
         # Adaptation passes the original generation date, not today.
         prompt = build_sessions_prompt(self.PLAN, GOALS, datetime.date(2026, 11, 29))
-        assert "Plan start date: 2026-11-29" in prompt
-        assert "Total weeks: 14" in prompt
+        assert "Plan start date: 2026-11-30" in prompt
+        assert "Total weeks: 13" in prompt
 
-    def test_lenient_without_target(self) -> None:
-        prompt = build_sessions_prompt(self.PLAN, {}, TODAY)
-        assert "Event date: as stated in the plan" in prompt
+    def test_raises_without_target(self) -> None:
+        with pytest.raises(ValueError, match="plan target"):
+            build_sessions_prompt(self.PLAN, {}, TODAY)
 
     def test_teaches_workout_syntax(self) -> None:
         prompt = build_sessions_prompt(self.PLAN, GOALS, TODAY)

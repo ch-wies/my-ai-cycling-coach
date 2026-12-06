@@ -13,7 +13,7 @@ from src.constants import (
     PLAN_ADAPTED_PATH,
 )
 from src.data.calendar import save_sessions
-from src.goals import PlanDates, plan_dates, render_planning_context, target_event
+from src.goals import render_planning_context, require_plan_dates
 from .client import get_client
 from .session_list import build_sessions_prompt, request_sessions
 
@@ -107,16 +107,8 @@ def plan_generated_on(plan_text: str) -> datetime.date | None:
     return datetime.date.fromisoformat(match.group(1)) if match else None
 
 
-def _require_plan_dates(goals: dict, today: datetime.date) -> tuple[str, PlanDates]:
-    dates = plan_dates(goals, today)
-    event = target_event(goals)
-    if dates is None or event is None:
-        raise ValueError("No plan target event with a valid date is set.")
-    return event.get("name") or "target event", dates
-
-
 def _build_plan_prompt(goals: dict, today: datetime.date) -> str:
-    event_name, dates = _require_plan_dates(goals, today)
+    target_name, dates = require_plan_dates(goals, today)
     weeks = dates.weeks
     context = render_planning_context(goals, "Athlete planning context", today)
 
@@ -124,10 +116,11 @@ def _build_plan_prompt(goals: dict, today: datetime.date) -> str:
 
 ## Planning frame
 - Today's date: {today.isoformat()}
-- Plan target: {event_name} on {dates.event.isoformat()} — that is {weeks} weeks ({dates.days} days) from today
-- The plan must span exactly {weeks} weeks, starting this week and finishing on the week of the target event
-- Season events dated before the target event are part of the plan: schedule them on their dates and plan the load around them according to their priority (A = key event, B = important, C = training race)
-- Season events after the target event are context only — do not plan for them
+- Plan start: {dates.start.isoformat()} — never schedule anything for today or earlier
+- Plan target: {target_name} on {dates.event.isoformat()} — a race or a goal date (see its description and the main goal); that is {weeks} weeks ({dates.days} days) from the plan start
+- The plan must span exactly {weeks} weeks, starting on {dates.start.isoformat()} and finishing in the week of the plan target
+- Season entries dated before the plan target are part of the plan: schedule them on their dates and plan the load around them according to their priority (A = key event, B = important, C = training race)
+- Season entries after the plan target are context only — do not plan for them
 
 {context}
 
@@ -140,6 +133,6 @@ The weekly availability table is binding: never schedule a session on a rest day
 4. **Key workouts**: Describe 2–3 signature workouts per phase with full instructions (warm-up, intervals, cool-down).
 5. **Progression**: How training load increases week-to-week and the criteria for a recovery week.
 6. **Metrics to track**: What the athlete should monitor to confirm the plan is working.
-7. **FTP tests**: If the FTP test date is unknown or more than {FTP_TEST_MAX_AGE_WEEKS} weeks before the plan start, schedule an FTP test at the start of the plan to establish a baseline; otherwise the current FTP is fresh — do not test at the start, and schedule the first test at the first major phase transition. Retest after each major phase transition (e.g. end of Base, end of Build). Do not schedule a test within 2 weeks of the target event.
+7. **FTP tests**: If the FTP test date is unknown or more than {FTP_TEST_MAX_AGE_WEEKS} weeks before the plan start, schedule an FTP test at the start of the plan to establish a baseline; otherwise the current FTP is fresh — do not test at the start, and schedule the first test at the first major phase transition. Retest after each major phase transition (e.g. end of Base, end of Build). Do not schedule a test within 2 weeks of the plan target.
 
 Be specific and practical. All dates and week numbers must be consistent with the {weeks}-week window above."""

@@ -25,7 +25,10 @@ Pull (session state) and push (plan upload) are kept in one story on purpose: th
 
 - [ ] Session lists (generation and adaptation) are produced through a forced `submit_sessions` tool call with a validated schema; each session's workout is written in intervals.icu workout-builder syntax.
 - [ ] After a plan is generated, the previous plan's unpaired future app events are deleted from intervals.icu and all new sessions are uploaded as structured workouts, each with a unique app `external_id`, without a confirmation dialog.
-- [ ] After a plan is adapted, the app's unpaired events dated today or later are replaced by the adapted sessions; past events, events already paired with an activity and events not created by the app are never modified or deleted.
+- [ ] Plans start on the day after planning: a generated plan's first session date is tomorrow at the earliest, and its week count is measured from tomorrow.
+- [ ] Adapting requires a plan target: without one, Adapt Plan asks the user to set one in Plan… before any API call, and the session-list prompt fails instead of guessing dates.
+- [ ] The planning window, Training tab and prompts word the plan target so that it can be a race or a goal date (e.g. "End of winter FTP block").
+- [ ] After a plan is adapted, the app's unpaired events dated tomorrow or later are replaced by the adapted sessions; today's and past events, events already paired with an activity and events not created by the app are never modified or deleted.
 - [ ] If the upload fails after a successful generation/adaptation, the plan and the local session files are still saved, the user gets a warning, and a "Sync" action retries the upload (idempotent).
 - [ ] At startup (in a background worker) and on "Sync", the app fetches its events and their paired activities from intervals.icu and stores them as the calendar snapshot; the UI stays responsive and the app still starts when intervals.icu is unreachable (last snapshot shown, with a status message).
 - [ ] The Sessions table is built from the calendar snapshot and shows, per session: date, week, phase, name, duration, status (completed / missed / today / planned) and the date of the paired activity. Moving or editing a workout in intervals.icu is reflected after the next sync. Selecting a session shows its full description (purpose + workout).
@@ -45,8 +48,14 @@ Pull (session state) and push (plan upload) are kept in one story on purpose: th
 - **Workout syntax is taught in the sessions prompt.** A compact reference of the subset used in `scratch/events.json` (section headers, `- <duration> <%FTP or range>`, `ramp`, `Nx` repeat blocks with blank lines around them, optional `rpm`) plus one full example. Power targets always as % of FTP, so FTP updates in intervals.icu rescale the workouts automatically.
 - **Event mapping is deterministic code, not the model's job.** `category: WORKOUT`, `type: Ride`, `start_date_local: <date>T00:00:00`, `name`, `moving_time: duration_min * 60`, `description: purpose + "\n\n" + workout`, `external_id` as below.
 - **`external_id` scheme: `aicoach-<date>-<n>`** (n = 1-based index of the session on that day). The `aicoach-` prefix identifies app-created events. Uniqueness across plans is guaranteed because a new upload always deletes the app's unpaired future events first; past/paired events keep their ids and never collide with future dates.
-- **Replace = delete then upsert.** Fetch the app's events (prefix `aicoach-`) dated today or later, delete the unpaired ones via `PUT /athlete/{id}/events/bulk-delete` by `external_id`, then `POST /athlete/{id}/events/bulk?upsert=true` with the new sessions. Only corner case is today: if today's app event is already paired (ridden before adapting), it is kept and adapted sessions dated today are not uploaded. The upsert makes a retry after a partial failure safe.
-- **Adaptation no longer splices past sessions from the original CSV.** Past events are never touched in intervals.icu, so `adapt_sessions()` only needs future sessions; `_splice_past_sessions()` is removed and only sessions dated today or later are kept from the model's output.
+- **Plans start the day after planning (amendment).** Generation and adaptation never plan or change sessions for the day the planning happens; the plan start is tomorrow. This removes the "already ridden today" corner case entirely, at the cost that adapting in the morning doesn't adjust that day's workout.
+  - Generation: plan start = generation date + 1 day. This applies to the plan-dates computation from story 0018 (`plan_dates()`: weeks/days to the target counted from the plan start), the generation prompt ("today's date" plus an explicit plan start of tomorrow; the plan starts tomorrow, not "this week") and the sessions prompt. The plan header keeps recording the generation date (`Generated on …`); adaptation derives the plan start as that date + 1 day.
+  - The target event must lie after the plan start; the planning window's validation is adjusted accordingly.
+  - Adaptation/upload: only sessions dated tomorrow or later are kept from the model's output and uploaded; replace only touches unpaired app events dated tomorrow or later.
+- **Adapting requires a plan target (amendment).** No plan is generated without a target, so adapting toward a removed target makes no sense. `_on_adapt` checks for a target before starting the worker (no paid call is wasted) and shows "Set a plan target in Plan… first."; the session-list prompt is strict like the generation prompt (raises without a target), replacing the earlier "as stated in the plan" fallback. The shared check `require_plan_dates()` lives in `src/goals.py`.
+- **A plan target can be a goal date (amendment).** Periodization needs a horizon, not necessarily a race: a target such as "End of winter FTP block" with the goal in its description works with the existing event model. Only the wording changes: the Season step speaks of "events and goal dates", the tab label is "Plan target", and the prompts describe the target as "a race or a goal date". A true open-ended (rolling) plan without any target is out of scope.
+- **Replace = delete then upsert.** Fetch the app's events (prefix `aicoach-`) dated tomorrow or later, delete the unpaired ones via `PUT /athlete/{id}/events/bulk-delete` by `external_id`, then `POST /athlete/{id}/events/bulk?upsert=true` with the new sessions. Today's event is never touched, so there is no special case for a workout already ridden today. The upsert makes a retry after a partial failure safe.
+- **Adaptation no longer splices past sessions from the original CSV.** Past events are never touched in intervals.icu, so `adapt_sessions()` only needs future sessions; `_splice_past_sessions()` is removed and only sessions dated tomorrow or later are kept from the model's output.
 - **The calendar snapshot is the app's single read model.** A sync function in `src/data/` fetches the app's events (whole plan date range) and the activities paired with them, and writes `calendar_snapshot.json` in `APP_DIR` (sessions with planned fields, intervals.icu event id, paired activity id/date). The Sessions table, the chat's session table and the adaptor's log section all read the snapshot. This keeps network calls out of `ChatWorker`'s per-turn `build_system()` and gives the offline fallback for free.
 - **Sync runs in a QThread worker** at startup, on the "Sync" button, after each generation/adaptation upload, and at the start of `PlanAdaptorWorker.run()`.
 - **Local files:** `sessions_original.json` (frozen snapshot of the generated plan's sessions, kept for later comparison) and `sessions_current.json` (the last uploaded session set, used by the Sync retry). Both replace the CSVs; `SESSIONS_ADAPTED_PATH`/`SESSIONS_LOG_PATH` are removed. `clear_derived_plan_data()` keeps deleting the adapted plan.
@@ -60,9 +69,11 @@ Pull (session state) and push (plan upload) are kept in one story on purpose: th
      specific automated tests to add/run. -->
 
 Automated (API client and HTTP mocked, no real API calls):
-- Session generation/adaptation: forced `submit_sessions` tool call parsed into sessions; schema violations raise; adaptation output keeps only sessions dated today or later; truncation (`stop_reason`) still raises.
+- Session generation/adaptation: forced `submit_sessions` tool call parsed into sessions; schema violations raise; adaptation output keeps only sessions dated tomorrow or later; truncation (`stop_reason`) still raises.
 - Event mapping: session → event payload (category, type, date, `moving_time`, description = purpose + workout, `external_id` scheme incl. several sessions per day).
-- Replace logic: only `aicoach-` events dated today or later and unpaired are deleted; paired, past and foreign events are untouched; if today's app event is paired, adapted sessions for today are skipped; delete happens before upsert.
+- Replace logic: only `aicoach-` events dated tomorrow or later and unpaired are deleted; today's, paired, past and foreign events are untouched; sessions dated today or earlier are not uploaded; delete happens before upsert.
+- Adaptation without a target: `build_sessions_prompt` raises; `require_plan_dates` raises without a valid target. Wording: the Season step text mentions goal dates; the generation prompt describes the target as a race or a goal date.
+- Plan start: `plan_dates()` starts tomorrow and counts weeks/days from there; the generation and sessions prompts state tomorrow as the plan start; adaptation anchors to the generation date + 1 day; the planning window rejects a target that isn't after the plan start.
 - intervals client: bulk upsert / bulk-delete / event listing request shapes and error handling (`IntervalsClientError`).
 - Sync: snapshot built from events + paired activities; unreachable API keeps the previous snapshot and reports an error.
 - Sessions table status derivation (completed / missed / today / planned) from the snapshot.
@@ -87,6 +98,7 @@ Manual (real intervals.icu writes, and API calls for generation/adaptation, whic
 - Migrating the existing `plan-*` events, `sessions_*.csv` or `sessions_log.json`.
 - Uploading events that are not training sessions (races, notes, goals from story 0018's season list).
 - Sports other than cycling.
+- Open-ended (rolling) plans without any plan target.
 
 ## Implementation Notes
 
@@ -190,3 +202,30 @@ Implemented as drafted, built on the probe results below. Every decision the sto
 - `MainWindow` builds with `--test`. There are no new-format session files there yet, so the startup sync makes no request.
 - Manual Test Plan step 1 (the probe) is done (see above). Steps 2–7 (generation and real calendar writes) are **not yet run**; they are deferred to the combined session with story 0018, as the Test Plan says.
 - The old `plan-*` events are still in your intervals.icu calendar. Per the story, you delete them by hand before the first generation (manual step 2).
+
+**Amendment: plans start the day after planning; target required for adapting; goal-date wording** (implemented on top of commit `600642b`)
+- **What was built:**
+  - **Plan start:** `plan_dates(goals, planning_date)` in `src/goals.py` now sets `start = planning_date + 1 day` and counts days/weeks to the target from there. It is the single place that defines the plan start. Generation passes today; adaptation passes the plan's `Generated on` date (unchanged), so both get the day after automatically. The header still records the actual generation date.
+  - **`require_plan_dates()`** moved from `plan_generator._require_plan_dates` to `src/goals.py` and is used by both prompts. Without a valid target it raises `ValueError("No plan target with a valid date is set.")`.
+  - **Generation prompt:** lists today's date and an explicit "Plan start: <tomorrow> — never schedule anything for today or earlier". The plan spans the weeks "starting on <tomorrow>" instead of "this week". The target is described as "a race or a goal date (see its description and the main goal)". Season *entries* before/after the plan target, and the FTP rule says "within 2 weeks of the plan target".
+  - **Sessions prompt:** strict. It shows the plan start (planning date + 1), "no session before that date" and "Plan target date". The "as stated in the plan" fallback is removed.
+  - **Adaptation:** `adapt_sessions()` keeps only sessions dated ≥ tomorrow. The adaptor prompt now says "Only modify sessions scheduled for <tomorrow> or later. Sessions on or before today (<today>) are history". This wording change wasn't spelled out in the amendment, but follows from it.
+  - **Upload:** `replace_future_events()` uses `first = today + 1`. It uploads only sessions ≥ first and deletes only unpaired app events ≥ first. Today's events (paired or not) are kept and their ids count as taken. The paired-today special case is removed. The renumbering (collision guard) is unchanged.
+  - **UI:**
+    - `_on_adapt` refuses without a plan target ("Set a plan target in Plan… first …") before the worker starts, so no paid call runs.
+    - The planning window rejects a target that isn't after the plan start (i.e. today or tomorrow), with the message "must be dated after the plan start (tomorrow)".
+    - The Season step text speaks of "events and goal dates" with an example ("End of winter FTP block").
+    - The tab label is "Plan target:".
+  - The renderer's season line reads "Plan target in N weeks (D days from the plan start YYYY-MM-DD)".
+  - README updated.
+- **Decisions not in the Technical Decisions:** the legacy-conversion placeholder name for an unnamed event stays "Target event". It only appears for old files without an event name.
+- **Verification:**
+  - `ruff check .`, `ruff format .`, `mypy ./`, `pytest`: all pass (425 tests).
+  - New and updated tests:
+    - `plan_dates` (start = tomorrow, 90 days / 12 weeks); `require_plan_dates` (returns name and dates; raises without a target).
+    - Season line; generation prompt (plan start, target wording, horizon and FTP wording).
+    - Sessions prompt (start = planning date + 1, raises without a target).
+    - Adaptor (anchoring 2026-11-29 → start 2026-11-30, today's session dropped).
+    - Calendar (today's sessions not uploaded, today's paired and unpaired events never deleted).
+    - New `tests/test_ui_planning_window.py` (offscreen): no target and a target tomorrow are rejected, the day after is accepted, and the Season text mentions goal dates.
+  - Manual Test Plan steps 2–7 remain deferred to the combined session with story 0018.

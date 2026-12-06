@@ -7,7 +7,7 @@ from typing import Any
 from anthropic.types import ToolParam, ToolUseBlock
 
 from src.constants import AI_MODEL
-from src.goals import plan_dates
+from src.goals import require_plan_dates
 from .client import get_client
 
 logger = logging.getLogger(__name__)
@@ -113,13 +113,11 @@ Cooldown
 
 
 def build_sessions_prompt(
-    plan_text: str, goals: dict, plan_start: datetime.date
+    plan_text: str, goals: dict, planning_date: datetime.date
 ) -> str:
-    # Lenient on purpose: adaptation may run after the target was edited away,
-    # and the plan text itself carries the dates.
-    dates = plan_dates(goals, plan_start)
-    event_date = dates.event.isoformat() if dates else "as stated in the plan"
-    weeks: int | str = dates.weeks if dates else "as stated in the plan"
+    _, dates = require_plan_dates(goals, planning_date)
+    plan_start = dates.start
+    weeks = dates.weeks
 
     return f"""Convert the training plan below into a complete list of individual training sessions.
 
@@ -128,12 +126,12 @@ def build_sessions_prompt(
 
 ## Planning context
 - Plan start date: {plan_start.isoformat()}
-- Event date: {event_date}
+- Plan target date: {dates.event.isoformat()}
 - Total weeks: {weeks}
 
 ## Requirements
 - Include every training session of the plan — typically 2–6 per week. Do not include rest days.
-- date: calculated from the plan start date {plan_start.isoformat()}; week: 1 to {weeks}.
+- date: calculated from the plan start date {plan_start.isoformat()}; no session before that date; week: 1 to {weeks}.
 - Submit all sessions in a single {SUBMIT_SESSIONS_TOOL_NAME} call, ordered by date.
 
 {_WORKOUT_SYNTAX}

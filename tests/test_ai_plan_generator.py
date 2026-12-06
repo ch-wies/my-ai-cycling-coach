@@ -130,8 +130,11 @@ class TestBuildPlanPrompt:
     def test_contains_target_and_dates(self) -> None:
         prompt = _build_plan_prompt(GOALS, TODAY)
         assert "Plan target: Brevet 600 on 2027-03-07" in prompt
-        assert "13 weeks (91 days)" in prompt
+        assert "a race or a goal date" in prompt
+        assert "12 weeks (90 days) from the plan start" in prompt
         assert "Today's date: 2026-12-06" in prompt
+        assert "Plan start: 2026-12-07 — never schedule anything for today" in prompt
+        assert "starting on 2026-12-07" in prompt
 
     def test_contains_rendered_context(self) -> None:
         prompt = _build_plan_prompt(GOALS, TODAY)
@@ -142,14 +145,14 @@ class TestBuildPlanPrompt:
 
     def test_horizon_rules(self) -> None:
         prompt = _build_plan_prompt(GOALS, TODAY)
-        assert "before the target event are part of the plan" in prompt
-        assert "after the target event are context only" in prompt
+        assert "before the plan target are part of the plan" in prompt
+        assert "after the plan target are context only" in prompt
 
     def test_ftp_rule_uses_threshold(self) -> None:
         prompt = _build_plan_prompt(GOALS, TODAY)
         assert FTP_TEST_MAX_AGE_WEEKS == 6
         assert "more than 6 weeks before the plan start" in prompt
-        assert "within 2 weeks of the target event" in prompt
+        assert "within 2 weeks of the plan target" in prompt
 
     def test_unknown_ftp_test_date_rendered(self) -> None:
         goals = {k: v for k, v in GOALS.items() if k != "ftp_tested_on"}

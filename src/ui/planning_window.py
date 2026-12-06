@@ -207,9 +207,11 @@ class PlanningWindow(QDialog):
 
         layout.addWidget(
             QLabel(
-                "Events this season. Tick exactly one as the plan target: the plan runs "
-                "until that event; earlier events are built into the plan, later ones "
-                "are context only."
+                "Events and goal dates this season. Tick exactly one as the plan "
+                "target: a race, or a date you want to reach a goal by (e.g. 'End of "
+                "winter FTP block'; describe the goal in the description). The plan "
+                "runs until the target; earlier entries are built into the plan, later "
+                "ones are context only."
             )
         )
         self.events_table = QTableWidget(0, 5)
@@ -556,10 +558,13 @@ class PlanningWindow(QDialog):
     def _validate_target(self) -> str | None:
         targets = [e for e in self.goals.get("events") or [] if e.get("target")]
         if len(targets) != 1:
-            return "Mark exactly one event as the plan target in the Season step."
+            return "Mark exactly one entry as the plan target in the Season step."
         dates = plan_dates(self.goals, datetime.date.today())
         if dates is None or dates.days <= 0:
-            return "The plan target event must have a date in the future."
+            return (
+                "The plan target must be dated after the plan start (tomorrow); "
+                "plans never schedule anything for today."
+            )
         return None
 
     def _on_generate(self) -> None:

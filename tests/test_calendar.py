@@ -177,16 +177,17 @@ class TestReplaceFutureEvents:
             [_session("2026-12-01"), _session("2026-12-06"), _session("2026-12-08")],
             TODAY,
         )
-        assert [s["date"] for s in uploaded] == ["2026-12-06", "2026-12-08"]
+        # Plans start the day after planning: today's sessions aren't uploaded.
+        assert [s["date"] for s in uploaded] == ["2026-12-08"]
         events = client.call("upsert_events")[1]
-        assert [e["external_id"] for e in events] == [
-            "aicoach-2026-12-06-1",
-            "aicoach-2026-12-08-1",
-        ]
+        assert [e["external_id"] for e in events] == ["aicoach-2026-12-08-1"]
 
-    def test_paired_today_keeps_event_and_skips_todays_sessions(self) -> None:
+    def test_todays_events_never_touched(self) -> None:
         client = _FakeClient(
-            [_event("aicoach-2026-12-06-1", "2026-12-06", paired="i9")]
+            [
+                _event("aicoach-2026-12-06-1", "2026-12-06"),  # unpaired today
+                _event("aicoach-2026-12-06-2", "2026-12-06", paired="i9"),
+            ]
         )
         uploaded = replace_future_events(
             client,  # type: ignore[arg-type]
