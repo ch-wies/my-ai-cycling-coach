@@ -17,6 +17,9 @@ SUBMIT_SESSIONS_TOOL_NAME = "submit_sessions"
 SUBMIT_SESSIONS_TOOL: ToolParam = {
     "name": SUBMIT_SESSIONS_TOOL_NAME,
     "description": "Submit the complete list of training sessions of the plan.",
+    # Sonnet 5.5 rejects a forced tool_choice, so the call is steered by the
+    # prompt; strict keeps the tool input schema-valid whenever it is called.
+    "strict": True,
     "input_schema": {
         "type": "object",
         "properties": {
@@ -63,17 +66,19 @@ SUBMIT_SESSIONS_TOOL: ToolParam = {
                         "purpose",
                         "workout",
                     ],
+                    "additionalProperties": False,
                 },
             }
         },
         "required": ["sessions"],
+        "additionalProperties": False,
     },
 }
 
 SESSIONS_SYSTEM = (
     "You are a cycling coach assistant that converts training plans into structured "
-    "session data for the intervals.icu calendar. Submit the sessions with the "
-    f"{SUBMIT_SESSIONS_TOOL_NAME} tool."
+    "session data for the intervals.icu calendar. Submit all sessions in exactly one "
+    f"{SUBMIT_SESSIONS_TOOL_NAME} tool call; do not answer in text."
 )
 
 _REQUIRED_FIELDS: dict[str, type] = {
@@ -132,7 +137,7 @@ def build_sessions_prompt(
 ## Requirements
 - Include every training session of the plan — typically 2–6 per week. Do not include rest days.
 - date: calculated from the plan start date {plan_start.isoformat()}; no session before that date; week: 1 to {weeks}.
-- Submit all sessions in a single {SUBMIT_SESSIONS_TOOL_NAME} call, ordered by date.
+- Submit all sessions in exactly one {SUBMIT_SESSIONS_TOOL_NAME} call, ordered by date; do not answer in text.
 
 {_WORKOUT_SYNTAX}
 """
@@ -175,7 +180,6 @@ def request_sessions(prompt: str, what: str) -> list[dict]:
         max_tokens=32768,
         system=SESSIONS_SYSTEM,
         tools=[SUBMIT_SESSIONS_TOOL],
-        tool_choice={"type": "tool", "name": SUBMIT_SESSIONS_TOOL_NAME},
         messages=[{"role": "user", "content": prompt}],
     ) as stream:
         message = stream.get_final_message()
@@ -187,15 +191,21 @@ def request_sessions(prompt: str, what: str) -> list[dict]:
         message.usage.input_tokens,
         message.usage.output_tokens,
     )
-    # A forced tool call ends on tool_use; anything else (max_tokens) means the
-    # tool input was cut off mid-list.
-    if message.stop_reason != "tool_use":
+    if message.stop_reason == "tool_use":
+        for block in message.content:
+            if (
+                isinstance(block, ToolUseBlock)
+                and block.name == SUBMIT_SESSIONS_TOOL_NAME
+            ):
+                tool_input = block.input if isinstance(block.input, dict) else {}
+                return validate_sessions(tool_input.get("sessions"))
+    if message.stop_reason in ("tool_use", "end_turn"):
+        # The tool isn't forced (Sonnet 5.5 rejects that), so a text-only
+        # answer is possible and must not be mistaken for truncation.
         raise RuntimeError(
-            f"{what} stopped unexpectedly (stop_reason={message.stop_reason!r}); "
-            "this usually means the response was truncated — try again."
+            f"{what}: the model did not call {SUBMIT_SESSIONS_TOOL_NAME} — try again."
         )
-    for block in message.content:
-        if isinstance(block, ToolUseBlock) and block.name == SUBMIT_SESSIONS_TOOL_NAME:
-            tool_input = block.input if isinstance(block.input, dict) else {}
-            return validate_sessions(tool_input.get("sessions"))
-    raise RuntimeError(f"{what}: the model did not call {SUBMIT_SESSIONS_TOOL_NAME}.")
+    raise RuntimeError(
+        f"{what} stopped unexpectedly (stop_reason={message.stop_reason!r}); "
+        "this usually means the response was truncated — try again."
+    )

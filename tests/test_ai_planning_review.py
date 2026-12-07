@@ -1,12 +1,12 @@
 """Tests for src/ai/planning_review.py — question-round loop with a fake client (no API calls)."""
 
-import copy
 import datetime
 from unittest.mock import Mock, patch
 
 import pytest
 from anthropic.types import ToolUseBlock
 
+from tests.fake_anthropic import FakeClient, FakeResponse
 from src.ai.planning_review import (
     MAX_QUESTIONS,
     SUBMIT_TOOL_NAME,
@@ -16,53 +16,12 @@ from src.ai.planning_review import (
 )
 
 
-class _FakeUsage:
-    input_tokens = 100
-    output_tokens = 50
-
-
-class _FakeResponse:
-    def __init__(self, stop_reason: str, content: list) -> None:
-        self.stop_reason = stop_reason
-        self.content = content
-        self.usage = _FakeUsage()
-
-
-class _FakeStream:
-    def __init__(self, response: _FakeResponse) -> None:
-        self._response = response
-
-    def __enter__(self) -> "_FakeStream":
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        return None
-
-    def get_final_message(self) -> _FakeResponse:
-        return self._response
-
-
-class _FakeMessages:
-    def __init__(self, responses: list[_FakeResponse]) -> None:
-        self._responses = list(responses)
-        self.stream_calls: list[dict] = []
-
-    def stream(self, **kwargs: object) -> _FakeStream:
-        self.stream_calls.append(copy.deepcopy(kwargs))
-        return _FakeStream(self._responses.pop(0))
-
-
-class _FakeClient:
-    def __init__(self, responses: list[_FakeResponse]) -> None:
-        self.messages = _FakeMessages(responses)
-
-
 def _tool_use(name: str, tool_input: dict, block_id: str = "tu_1") -> ToolUseBlock:
     return ToolUseBlock(id=block_id, name=name, input=tool_input, type="tool_use")
 
 
-def _submit(questions: list[dict], summary: str = "Three easy weeks.") -> _FakeResponse:
-    return _FakeResponse(
+def _submit(questions: list[dict], summary: str = "Three easy weeks.") -> FakeResponse:
+    return FakeResponse(
         "tool_use",
         [
             _tool_use(
@@ -74,8 +33,8 @@ def _submit(questions: list[dict], summary: str = "Three easy weeks.") -> _FakeR
     )
 
 
-def _run(responses: list[_FakeResponse]) -> tuple[PlanningReview, _FakeClient, Mock]:
-    client = _FakeClient(responses)
+def _run(responses: list[FakeResponse]) -> tuple[PlanningReview, FakeClient, Mock]:
+    client = FakeClient(responses=responses)
     execute = Mock(
         return_value=[
             {"type": "tool_result", "tool_use_id": "tu_1", "content": "activities"}
@@ -93,7 +52,7 @@ class TestRunPlanningReview:
     def test_executes_activity_tools_then_returns_submission(self) -> None:
         review, client, execute = _run(
             [
-                _FakeResponse(
+                FakeResponse(
                     "tool_use", [_tool_use("list_recent_activities", {"weeks": 8})]
                 ),
                 _submit([{"question": "Any injuries?", "rationale": "Load."}]),
@@ -113,7 +72,7 @@ class TestRunPlanningReview:
     def test_tool_results_appended_with_moving_cache_breakpoint(self) -> None:
         _, client, _ = _run(
             [
-                _FakeResponse("tool_use", [_tool_use("list_recent_activities", {})]),
+                FakeResponse("tool_use", [_tool_use("list_recent_activities", {})]),
                 _submit([]),
             ]
         )
@@ -137,11 +96,11 @@ class TestRunPlanningReview:
 
     def test_end_turn_without_submission_raises(self) -> None:
         with pytest.raises(RuntimeError, match="without submitting"):
-            _run([_FakeResponse("end_turn", [])])
+            _run([FakeResponse("end_turn", [])])
 
     def test_unexpected_stop_reason_raises(self) -> None:
         with pytest.raises(RuntimeError, match="max_tokens"):
-            _run([_FakeResponse("max_tokens", [])])
+            _run([FakeResponse("max_tokens", [])])
 
 
 class TestBuildUserPrompt:

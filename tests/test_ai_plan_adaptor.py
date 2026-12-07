@@ -1,6 +1,5 @@
 """Tests for src/ai/plan_adaptor.py — pure helper functions plus adapt_plan() with a fake client."""
 
-import copy
 import datetime
 import json
 from pathlib import Path
@@ -19,6 +18,7 @@ from src.ai.plan_adaptor import (
 )
 from src.data.intervals_api import IntervalsClient
 from src.goals import load_goals
+from tests.fake_anthropic import FakeClient, FakeMessages, FakeResponse
 
 
 class _FakeTextBlock:
@@ -33,64 +33,6 @@ class _FakeOtherBlock:
 class _FakeThinkingBlock:
     def __init__(self, thinking: str = "reasoning...") -> None:
         self.thinking = thinking
-
-
-class _FakeUsage:
-    def __init__(self, input_tokens: int = 100, output_tokens: int = 50) -> None:
-        self.input_tokens = input_tokens
-        self.output_tokens = output_tokens
-
-
-class _FakeResponse:
-    def __init__(
-        self, stop_reason: str, content: list, usage: _FakeUsage | None = None
-    ) -> None:
-        self.stop_reason = stop_reason
-        self.content = content
-        self.usage = usage or _FakeUsage()
-
-
-class _FakeStream:
-    def __init__(self, response: _FakeResponse) -> None:
-        self._response = response
-
-    def __enter__(self) -> "_FakeStream":
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        return None
-
-    def get_final_message(self) -> _FakeResponse:
-        return self._response
-
-
-class _FakeMessages:
-    def __init__(
-        self,
-        response: _FakeResponse | None = None,
-        responses: list[_FakeResponse] | None = None,
-    ) -> None:
-        self._response = response
-        self._responses = list(responses) if responses is not None else None
-        self.stream_calls: list[dict] = []
-
-    def stream(self, **kwargs: object) -> _FakeStream:
-        # Deep-copy so later in-place mutation of `messages` (moving the cache
-        # breakpoint forward) doesn't retroactively change what earlier calls
-        # appear to have been made with.
-        self.stream_calls.append(copy.deepcopy(kwargs))
-        resp = self._responses.pop(0) if self._responses is not None else self._response
-        assert resp is not None
-        return _FakeStream(resp)
-
-
-class _FakeClient:
-    def __init__(
-        self,
-        response: _FakeResponse | None = None,
-        responses: list[_FakeResponse] | None = None,
-    ) -> None:
-        self.messages = _FakeMessages(response=response, responses=responses)
 
 
 @pytest.fixture(autouse=True)
@@ -281,7 +223,7 @@ class TestAdaptSessionsPlanStart:
         plan_original.write_text(
             "## Plan parameters\n\nGenerated on 2026-11-29.\n\nbody"
         )
-        client = _FakeClient(
+        client = FakeClient(
             response=_submit_sessions_response([_session("2999-01-01")])
         )
         with (
@@ -298,7 +240,7 @@ class TestAdaptSessionsPlanStart:
         prompt = call["messages"][0]["content"]
         assert "Plan start date: 2026-11-30" in prompt
         assert "Plan target date: 2027-03-07" in prompt
-        assert call["tool_choice"] == {"type": "tool", "name": "submit_sessions"}
+        assert "tool_choice" not in call
 
 
 class TestAdaptPlanWritesAdaptedFile:
@@ -307,7 +249,7 @@ class TestAdaptPlanWritesAdaptedFile:
         original.write_text("Original plan text")
         adapted_path = tmp_path / "plan_adapted.md"
 
-        response = _FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
+        response = FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
@@ -316,7 +258,7 @@ class TestAdaptPlanWritesAdaptedFile:
             ),
             patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
             patch("src.goals.GOALS_PATH", goals_path),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             result = adapt_plan(Mock())
         return result, adapted_path
@@ -343,7 +285,7 @@ class TestAdaptPlanTruncatedResponse:
         original = tmp_path / "plan_original.md"
         original.write_text("# Original Plan")
         adapted_path = tmp_path / "plan_adapted.md"
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
@@ -351,7 +293,7 @@ class TestAdaptPlanTruncatedResponse:
                 "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
             ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError):
                 adapt_plan(activity_client)
@@ -362,7 +304,7 @@ class TestAdaptPlanTruncatedResponse:
     ) -> None:
         original = tmp_path / "plan_original.md"
         original.write_text("# Original Plan")
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch(
@@ -372,7 +314,7 @@ class TestAdaptPlanTruncatedResponse:
                 "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
             ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError, match="max_tokens") as exc_info:
                 adapt_plan(activity_client)
@@ -385,7 +327,7 @@ class TestAdaptPlanTruncatedResponse:
         original.write_text("# Original Plan")
         adapted_path = tmp_path / "plan_adapted.md"
         adapted_path.write_text("PREVIOUS ADAPTED PLAN")
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
@@ -393,7 +335,7 @@ class TestAdaptPlanTruncatedResponse:
                 "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
             ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError):
                 adapt_plan(activity_client)
@@ -410,8 +352,8 @@ class _FakeToolUseBlock:
 
 def _submit_sessions_response(
     sessions: list[dict], stop_reason: str = "tool_use"
-) -> _FakeResponse:
-    return _FakeResponse(
+) -> FakeResponse:
+    return FakeResponse(
         stop_reason,
         [
             ToolUseBlock(
@@ -437,7 +379,7 @@ def _session(date: str, name: str = "Endurance") -> dict:
 
 
 class TestAdaptSessions:
-    def _run(self, tmp_path: Path, response: _FakeResponse) -> tuple[list[dict], Path]:
+    def _run(self, tmp_path: Path, response: FakeResponse) -> tuple[list[dict], Path]:
         current_path = tmp_path / "sessions_current.json"
         goals_path = tmp_path / "goals.json"
         goals_path.write_text(
@@ -451,7 +393,7 @@ class TestAdaptSessions:
             patch("src.goals.GOALS_PATH", goals_path),
             patch(
                 "src.ai.session_list.get_client",
-                return_value=_FakeClient(response=response),
+                return_value=FakeClient(response=response),
             ),
         ):
             result = adapt_sessions("adapted plan text")
@@ -487,14 +429,14 @@ class TestAdaptSessions:
 
 
 class TestAdaptPlanCaching:
-    def _run_two_turns(self, tmp_path: Path) -> _FakeMessages:
+    def _run_two_turns(self, tmp_path: Path) -> FakeMessages:
         original = tmp_path / "plan_original.md"
         original.write_text("Original plan text")
-        tool_use_response = _FakeResponse("tool_use", [_FakeToolUseBlock()])
-        end_turn_response = _FakeResponse(
+        tool_use_response = FakeResponse("tool_use", [_FakeToolUseBlock()])
+        end_turn_response = FakeResponse(
             "end_turn", [_FakeTextBlock("Adapted plan body")]
         )
-        client = _FakeClient(responses=[tool_use_response, end_turn_response])
+        client = FakeClient(responses=[tool_use_response, end_turn_response])
         tool_result = [{"type": "tool_result", "tool_use_id": "tool1", "content": "ok"}]
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),

@@ -1,6 +1,5 @@
 """Tests for src/ai/session_list.py — sessions prompt, schema validation and the forced submit_sessions call (no API calls)."""
 
-import copy
 import datetime
 from typing import Any
 from unittest.mock import patch
@@ -8,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from anthropic.types import ToolUseBlock
 
+from tests.fake_anthropic import FakeClient, FakeResponse
 from src.ai.session_list import (
     SUBMIT_SESSIONS_TOOL_NAME,
     build_sessions_prompt,
@@ -37,49 +37,8 @@ def _session(**overrides: Any) -> dict:
     return session
 
 
-class _FakeUsage:
-    input_tokens = 100
-    output_tokens = 50
-
-
-class _FakeResponse:
-    def __init__(self, stop_reason: str, content: list) -> None:
-        self.stop_reason = stop_reason
-        self.content = content
-        self.usage = _FakeUsage()
-
-
-class _FakeStream:
-    def __init__(self, response: _FakeResponse) -> None:
-        self._response = response
-
-    def __enter__(self) -> "_FakeStream":
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        return None
-
-    def get_final_message(self) -> _FakeResponse:
-        return self._response
-
-
-class _FakeMessages:
-    def __init__(self, response: _FakeResponse) -> None:
-        self._response = response
-        self.stream_calls: list[dict] = []
-
-    def stream(self, **kwargs: object) -> _FakeStream:
-        self.stream_calls.append(copy.deepcopy(kwargs))
-        return _FakeStream(self._response)
-
-
-class _FakeClient:
-    def __init__(self, response: _FakeResponse) -> None:
-        self.messages = _FakeMessages(response)
-
-
-def _submit(sessions: Any, stop_reason: str = "tool_use") -> _FakeResponse:
-    return _FakeResponse(
+def _submit(sessions: Any, stop_reason: str = "tool_use") -> FakeResponse:
+    return FakeResponse(
         stop_reason,
         [
             ToolUseBlock(
@@ -92,8 +51,8 @@ def _submit(sessions: Any, stop_reason: str = "tool_use") -> _FakeResponse:
     )
 
 
-def _request(response: _FakeResponse) -> tuple[list[dict], _FakeClient]:
-    client = _FakeClient(response)
+def _request(response: FakeResponse) -> tuple[list[dict], FakeClient]:
+    client = FakeClient(response)
     with patch("src.ai.session_list.get_client", return_value=client):
         return request_sessions("prompt", "Session list generation"), client
 
@@ -172,15 +131,40 @@ class TestValidateSessions:
 
 
 class TestRequestSessions:
-    def test_forced_tool_call_parsed(self) -> None:
-        sessions, client = _request(_submit([_session()]))
+    def test_tool_call_parsed(self) -> None:
+        sessions, _ = _request(_submit([_session()]))
         assert sessions == [_session()]
+
+    def test_tool_not_forced_and_strict(self) -> None:
+        # Sonnet 5.5 rejects a forced tool_choice (story 0019); the shared
+        # fake enforces that, this pins the request shape on top.
+        _, client = _request(_submit([_session()]))
         call = client.messages.stream_calls[0]
-        assert call["tool_choice"] == {
-            "type": "tool",
-            "name": SUBMIT_SESSIONS_TOOL_NAME,
-        }
-        assert [t["name"] for t in call["tools"]] == [SUBMIT_SESSIONS_TOOL_NAME]
+        assert call.get("tool_choice", {"type": "auto"}) == {"type": "auto"}
+        (tool,) = call["tools"]
+        assert tool["name"] == SUBMIT_SESSIONS_TOOL_NAME
+        assert tool["strict"] is True
+        schema = tool["input_schema"]
+        assert schema["additionalProperties"] is False
+        assert (
+            schema["properties"]["sessions"]["items"]["additionalProperties"] is False
+        )
+
+    def test_prompt_tells_model_to_use_the_tool(self) -> None:
+        _, client = _request(_submit([_session()]))
+        system = client.messages.stream_calls[0]["system"]
+        assert f"exactly one {SUBMIT_SESSIONS_TOOL_NAME} tool call" in system
+        assert "do not answer in text" in system
+
+    def test_text_only_answer_raises_did_not_call(self) -> None:
+        response = FakeResponse("end_turn", [])
+        with pytest.raises(RuntimeError, match="did not call submit_sessions"):
+            _request(response)
+
+    def test_tool_use_without_submit_raises_did_not_call(self) -> None:
+        response = FakeResponse("tool_use", [])
+        with pytest.raises(RuntimeError, match="did not call submit_sessions"):
+            _request(response)
 
     def test_truncation_raises(self) -> None:
         with pytest.raises(RuntimeError, match="max_tokens"):
@@ -189,7 +173,3 @@ class TestRequestSessions:
     def test_schema_violation_raises(self) -> None:
         with pytest.raises(ValueError):
             _request(_submit([_session(duration_min=-5)]))
-
-    def test_missing_tool_call_raises(self) -> None:
-        with pytest.raises(RuntimeError, match="did not call"):
-            _request(_FakeResponse("tool_use", []))

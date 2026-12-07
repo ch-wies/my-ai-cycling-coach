@@ -1,6 +1,6 @@
 ---
 title: Fix forced tool_choice rejected by Sonnet 5.5 in session-list generation
-status: ready   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -73,3 +73,36 @@ Manual (one billed call, confirm first, estimated $0.01–0.03):
 <!-- Filled in during/after implementation, not during drafting. What was
      actually built, especially where it deviates from Technical
      Decisions and why, plus any concrete results worth recording. -->
+
+Implemented as drafted, tests first.
+
+**What was built**
+- `tests/fake_anthropic.py` (new): `FakeClient` / `FakeMessages` / `FakeStream` / `FakeResponse` / `FakeUsage`, plus `check_request()`.
+  - `check_request()` raises `FakeAPIRejection` for a forced `tool_choice` (`any` / `tool`), `thinking` of type `disabled` / `enabled` or with `budget_tokens`, `temperature` / `top_p` / `top_k`, and a trailing assistant message (prefill).
+  - A rejected request is not recorded in `stream_calls`.
+- `tests/test_ai_session_list.py`, `tests/test_ai_planning_review.py` and `tests/test_ai_plan_adaptor.py` now use the shared fake. Their local fake-client copies are removed; local block stand-ins (text, thinking, tool-use blocks) stay.
+- `tests/test_fake_anthropic.py` (new): 8 rejection cases (parametrized), one test that a rejected request is not recorded, and one accepted request that passes through.
+- `src/ai/session_list.py`:
+  - `SUBMIT_SESSIONS_TOOL` gets `"strict": True` and `additionalProperties: False` on the input schema and on the session items. The installed SDK's (0.122.0) `ToolParam` has `strict`, so no cast was needed.
+  - `request_sessions()` no longer sends `tool_choice` (defaults to `auto`).
+  - System prompt and Requirements: "Submit all sessions in exactly one `submit_sessions` call; do not answer in text."
+  - Stop reasons: `tool_use` with a submit block → validate; `tool_use` without one, or `end_turn` → "the model did not call submit_sessions — try again."; anything else → the truncation error.
+- `scripts/smoke_session_list.py` (new): in-memory goals (target in 21 days) and a fixed two-week plan, run through `build_sessions_prompt()` + `request_sessions()`. Writes no files; prints the sessions and logs usage via `logging.basicConfig(INFO)`.
+
+**Guard proven on the unfixed code** (`pytest tests/test_ai_session_list.py tests/test_ai_plan_adaptor.py`, after the fakes were shared and before the fix): 7 failed, 36 passed. All 7 failures were `FakeAPIRejection: forced tool_choice {'type': 'tool', 'name': 'submit_sessions'} is not supported for this model`:
+- 4 in `TestRequestSessions`: parse, truncation, schema violation, missing tool call;
+- 3 adaptor `adapt_sessions` tests.
+
+**Verification**
+- `ruff check .`, `ruff format .`, `mypy ./`, `pytest`: all pass (438 tests).
+- New and changed session-list tests:
+  - the request has no forced `tool_choice`, and the tool is strict with `additionalProperties: false` at both levels;
+  - the system prompt instructs to use the tool;
+  - text-only `end_turn` and `tool_use` without the submit block raise "did not call";
+  - `max_tokens` still raises truncation.
+  - The adaptor anchoring test now asserts that no `tool_choice` is sent.
+- **Smoke check against the real API** (2026-12-07, run with the user's OK): HTTP 200, `stop_reason=tool_use`, 1,572 input / 1,679 output tokens (≈ $0.02 at $2 / $10 per million).
+  - All 6 sessions of the dummy plan were parsed.
+  - Dates run 2026-12-08 to 2026-12-19, starting the day after planning, on the plan's weekdays, with weeks 1/2 and phase Base.
+  - Workouts are in builder syntax, e.g. `Warmup / - 10m ramp 50-65%`, `Main Set / - 40m 65%`, `Cooldown / - 10m 55%`.
+- Not done (Out of Scope): mocked tests for `generate_plan()` and `ChatWorker`, which still have no fake client.
