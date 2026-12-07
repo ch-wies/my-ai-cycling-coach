@@ -183,6 +183,10 @@ def _availability_section(goals: dict) -> str:
             else:
                 value = f"max {day['max_minutes']} min"
             lines.append(f"| {label} | {value} |")
+        lines.append(
+            "Maximum durations are trainer time; an outdoor ride of the same "
+            "session takes longer."
+        )
         lines.append("")
     if outdoor_from is not None:
         lines.append(

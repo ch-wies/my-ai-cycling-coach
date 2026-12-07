@@ -34,7 +34,7 @@ def _session(**overrides: Any) -> dict:
         "purpose": "Aerobic base.",
         "workout": "Main Set\n- 60m 65%",
         "setting": "indoor",
-        "alternative": "Outdoors: steady flat road, about 10 min longer.",
+        "alternative": "Outdoors: same intervals on a steady flat road.",
     }
     session.update(overrides)
     return session
@@ -107,6 +107,9 @@ class TestSessionSchema:
         assert "- setting: take it from the plan" in prompt
         assert "- alternative:" in prompt
         assert 'never lines starting with "-"' in prompt
+        assert "with the same main set" in prompt
+        assert "give no time estimate and never reduce the work" in prompt
+        assert "extra time for coasting" not in prompt
         assert "indoor fallback" in prompt
 
 

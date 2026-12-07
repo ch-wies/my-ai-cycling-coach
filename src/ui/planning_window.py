@@ -176,9 +176,11 @@ class PlanningWindow(QDialog):
         layout = QVBoxLayout(page)
         layout.addWidget(
             _hint(
-                "For each weekday: rest day, or the longest session you can do. "
-                "Whether a session is ridden indoors or outdoors is planned per "
-                "session from the settings below; each session also gets a note on "
+                "For each weekday: rest day, or the longest session you can do on "
+                "the trainer. This sizes the work of the session; ridden outdoors, "
+                "the same session takes longer (getting to suitable terrain, "
+                "coasting). Whether a session is planned indoors or outdoors "
+                "follows from the settings below; each session also gets a note on "
                 "how to ride it in the other setting."
             )
         )

@@ -267,6 +267,7 @@ class TestRenderPlanningContext:
         text = render_planning_context(FULL_GOALS, "T", TODAY)
         assert "| Monday | Rest |" in text
         assert "| Tuesday | max 90 min |" in text
+        assert "Maximum durations are trainer time" in text
         # Days missing from the stored dict are rendered as rest rather than dropped.
         assert "| Sunday | Rest |" in text
 
@@ -333,4 +334,5 @@ class TestRenderIndoorOutdoor:
         text = render_planning_context({"max_indoor_minutes": 90}, "T", TODAY)
         assert "### Weekly availability" in text
         assert "- Longest indoor ride: 90 min" in text
+        assert "Maximum durations are trainer time" not in text
         assert "| Day |" not in text

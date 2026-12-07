@@ -130,7 +130,8 @@ The weekly availability table is binding: never schedule a session on a rest day
 Indoor or outdoor is decided per session, not per weekday:
 - Before the date from which outdoor riding is realistic (or if none is set), plan every session indoors, and never longer than the longest indoor ride if one is given.
 - From that date on, structured interval sessions are still written for the indoor trainer (precise power, no coasting). Long endurance rides are planned outdoors on days whose maximum duration allows them; they build the durability, bike handling and fuelling that long events need.
-- Outdoor durations account for coasting: plan roughly 15–25 % more time outdoors than indoors for the same training load.
+- A day's maximum duration sizes the work of the session as trainer time. A session planned indoors fits that maximum on the trainer; ridden outdoors, the same session keeps its main set and simply takes longer (getting to suitable terrain, coasting). Never reduce the work to make room for that extra time, and do not estimate how long it takes outdoors — that depends on where the athlete lives.
+- A long ride planned outdoors fits the day's maximum as riding time.
 - The athlete decides on the day (weather), so every session must also be rideable in the other setting; the session list will carry a short note for that.
 
 ## Required plan structure

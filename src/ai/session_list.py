@@ -156,7 +156,7 @@ def build_sessions_prompt(
 - Include every training session of the plan — typically 2–6 per week. Do not include rest days.
 - date: calculated from the plan start date {plan_start.isoformat()}; no session before that date; week: 1 to {weeks}.
 - setting: take it from the plan (indoor trainer or outdoor ride).
-- alternative: one or two plain sentences on riding the session in the other setting, never lines starting with "-". For a trainer session: how to ride it outdoors (terrain, how to pace the intervals, extra time for coasting). For an outdoor ride: the indoor fallback (shorter and denser, within the longest indoor ride if one is set). Leave it empty only if the setting makes no difference.
+- alternative: one or two plain sentences on riding the session in the other setting, never lines starting with "-". For a trainer session: how to ride it outdoors with the same main set (suitable terrain, how to pace the intervals); say that it takes longer outdoors, but give no time estimate and never reduce the work. For an outdoor ride: the indoor fallback (shorter and denser, within the longest indoor ride if one is set). Leave it empty only if the setting makes no difference.
 - Submit all sessions in exactly one {SUBMIT_SESSIONS_TOOL_NAME} call, ordered by date; do not answer in text.
 
 {_WORKOUT_SYNTAX}

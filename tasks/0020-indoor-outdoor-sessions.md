@@ -45,7 +45,9 @@ Found during the combined manual session of stories 0017/0018 (Block A, 2026-12-
   - From the outdoor date on:
     - structured sessions are still written for the trainer;
     - long endurance rides are planned outdoors on days whose maximum duration allows them;
-    - an outdoor ride's prescribed duration accounts for coasting (roughly +15–25 % vs. indoor at the same load).
+    - a day's maximum duration sizes the work as trainer time: ridden outdoors, the same session keeps its main set and just takes longer. The coach never reduces the work to make room for transfer or coasting, and gives no estimate of the outdoor time;
+    - a long ride planned outdoors fits the day's maximum as riding time.
+    (Revised during verification, see Verification findings; this replaced a "+15–25 % outdoors" rule.)
   - The athlete decides on the day; the `alternative` makes the switch possible.
 - **The `alternative` is placed before the workout in the description.** The intervals.icu event description becomes `purpose`, then `alternative`, then the `workout`. Free-text lines before the workout sections are proven to parse (the old scratch upload had them, e.g. FTP-test pacing notes). Text after the workout could be misread as steps, so the prompt tells the model to write the alternative as one or two plain sentences, never as lines starting with "-".
 - **Session schema:** `submit_sessions` items get two required fields:
@@ -135,5 +137,19 @@ Implemented as drafted. The manual part is pending (see Status), so the story st
 - **Smoke check against the real API** (2026-12-07, with the user's OK): HTTP 200, `stop_reason=tool_use`, 1,878 input / 2,453 output tokens (≈ $0.03).
   - All 6 sessions parsed; settings match the plan: 4 indoor, and the Saturday long rides outdoor.
   - Every alternative is a plain sentence, e.g. "Ride outdoors on a steady climb … adding about 10 minutes for coasting", and for the long rides "Ride indoors for about 90 minutes at a steady 65% FTP …".
+
+### Verification findings
+- **Weekday maximum vs. outdoor time** (manual session, Block A, 2026-12-07, before the first real generation). The prompt told the coach to plan 15–25 % more time outdoors for the same load. With a fixed weekday maximum, that invites a summer session with less work than the winter version of the same day: 60 min on a Tuesday could be 3 × 15 min sweet spot indoors but 2 × 15 min outdoors, to leave room for coasting and getting to suitable terrain. The athlete's rule: the maximum sizes the work as trainer time; outdoors, the same session takes longer. How much longer depends on where the athlete lives, so the coach doesn't estimate it.
+  - Fix (wording only, no new fields):
+    - generation prompt (`src/ai/plan_generator.py`, "Indoor and outdoor"): the 15–25 % rule is replaced by "a day's maximum duration sizes the work as trainer time … keeps its main set and simply takes longer … never reduce the work … do not estimate how long it takes outdoors", and a long outdoor ride fits the maximum as riding time;
+    - sessions prompt (`src/ai/session_list.py`): the outdoor alternative keeps the same main set, says it takes longer, gives no time estimate and never reduces the work (it previously mentioned "extra time for coasting");
+    - rendered context (`src/goals.py`): under the availability table, "Maximum durations are trainer time; an outdoor ride of the same session takes longer.";
+    - Availability hint (`src/ui/planning_window.py`): "the longest session you can do on the trainer. This sizes the work of the session; ridden outdoors, the same session takes longer …".
+  - Guards:
+    - `test_indoor_outdoor_rules` (generation prompt: new rule present, "15–25 %" absent);
+    - `test_prompt_explains_setting_and_alternative` (sessions prompt: same main set, no estimate, no "extra time for coasting");
+    - `TestRenderIndoorOutdoor` (the trainer-time line appears with the table and not without one);
+    - `TestAvailabilityStep.test_hint_says_trainer_time`.
+  - `ruff`, `mypy`, `pytest` pass (457 tests).
 
 **Status:** the manual Test Plan item (a real generation with the outdoor date and indoor cap set, then checking intervals.icu) is pending and runs in Block C/D of the combined 0017/0018 manual session.

@@ -79,6 +79,12 @@ class TestWindowFitsScreen:
 
 
 class TestAvailabilityStep:
+    def test_hint_says_trainer_time(self, window: PlanningWindow) -> None:
+        page = window.stack.widget(1)
+        assert page is not None
+        texts = [label.text() for label in page.findChildren(type(window.step_label))]
+        assert any("on the trainer" in t and "takes longer" in t for t in texts)
+
     def test_no_location_widgets(self, window: PlanningWindow) -> None:
         from PyQt6.QtWidgets import QComboBox
 

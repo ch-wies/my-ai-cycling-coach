@@ -171,7 +171,11 @@ class TestBuildPlanPrompt:
         assert "plan every session indoors" in prompt
         assert "written for the indoor trainer" in prompt
         assert "Long endurance rides are planned outdoors" in prompt
-        assert "15–25 % more time outdoors" in prompt
+        assert "15–25 %" not in prompt
+        assert "sizes the work of the session as trainer time" in prompt
+        assert "keeps its main set" in prompt
+        assert "Never reduce the work" in prompt
+        assert "do not estimate how long it takes outdoors" in prompt
         assert "Setting (indoor/outdoor)" in prompt
         assert "Outdoor riding realistic from 2027-04-01" in prompt
         assert "Longest indoor ride: 120 min" in prompt
