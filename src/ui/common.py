@@ -1,7 +1,7 @@
 """UI helpers shared by the Training tab and the planning window"""
 
 import markdown as md
-from PyQt6.QtCore import QDate
+from PyQt6.QtCore import QDate, QEvent, QObject
 from PyQt6.QtWidgets import QDateEdit
 
 # QDateEdit cannot be empty; its minimum date doubles as "not set" and is
@@ -27,6 +27,26 @@ def render_markdown_html(text: str) -> str:
     </style></head><body>{body}</body></html>"""
 
 
+class _PopupOpensOnToday(QObject):
+    # An unset value is stored as 2000-01-01, so the popup would open there;
+    # show the current month instead without changing the value.
+    def __init__(self, edit: QDateEdit) -> None:
+        super().__init__(edit)
+        self._edit = edit
+
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        if (
+            event is not None
+            and event.type() == QEvent.Type.Show
+            and self._edit.date() == _UNSET_DATE
+        ):
+            today = QDate.currentDate()
+            calendar = self._edit.calendarWidget()
+            if calendar is not None:
+                calendar.setCurrentPage(today.year(), today.month())
+        return False
+
+
 def make_optional_date_edit(max_today: bool = True) -> QDateEdit:
     edit = QDateEdit()
     edit.setCalendarPopup(True)
@@ -36,6 +56,9 @@ def make_optional_date_edit(max_today: bool = True) -> QDateEdit:
     if max_today:
         edit.setMaximumDate(QDate.currentDate())
     edit.setDate(_UNSET_DATE)
+    calendar = edit.calendarWidget()
+    if calendar is not None:
+        calendar.installEventFilter(_PopupOpensOnToday(edit))
     return edit
 
 
