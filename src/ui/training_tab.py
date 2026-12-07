@@ -37,6 +37,7 @@ from .common import (
     make_optional_date_edit,
     read_optional_date,
     render_markdown_html,
+    with_clear_button,
     write_optional_date,
 )
 from .planning_window import PlanningWindow
@@ -123,7 +124,7 @@ class TrainingTab(QWidget):
         form.addRow("Current FTP:", self.spin_ftp)
 
         self.date_ftp_tested = make_optional_date_edit()
-        form.addRow("Last FTP test:", self.date_ftp_tested)
+        form.addRow("Last FTP test:", with_clear_button(self.date_ftp_tested))
 
         self.spin_max_hr = QSpinBox()
         self.spin_max_hr.setRange(0, 250)

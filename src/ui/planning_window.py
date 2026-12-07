@@ -44,6 +44,7 @@ from .common import (
     make_optional_date_edit,
     read_optional_date,
     render_markdown_html,
+    with_clear_button,
     write_optional_date,
 )
 from .workers import PlanningReviewWorker
@@ -159,7 +160,7 @@ class PlanningWindow(QDialog):
         form.addRow("Current FTP:", self.spin_ftp)
 
         self.date_ftp_tested = make_optional_date_edit()
-        form.addRow("Last FTP test:", self.date_ftp_tested)
+        form.addRow("Last FTP test:", with_clear_button(self.date_ftp_tested))
 
         self.spin_max_hr = QSpinBox()
         self.spin_max_hr.setRange(0, 250)
@@ -201,7 +202,9 @@ class PlanningWindow(QDialog):
 
         form = QFormLayout()
         self.date_outdoor_from = make_optional_date_edit(max_today=False)
-        form.addRow("Outdoor riding realistic from:", self.date_outdoor_from)
+        form.addRow(
+            "Outdoor riding realistic from:", with_clear_button(self.date_outdoor_from)
+        )
         self.spin_max_indoor = QSpinBox()
         self.spin_max_indoor.setRange(0, 600)
         self.spin_max_indoor.setSingleStep(15)

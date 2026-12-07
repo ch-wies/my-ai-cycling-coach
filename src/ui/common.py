@@ -1,8 +1,9 @@
 """UI helpers shared by the Training tab and the planning window"""
 
 import markdown as md
-from PyQt6.QtCore import QDate, QEvent, QObject
-from PyQt6.QtWidgets import QDateEdit
+from PyQt6.QtCore import QDate, QEvent, QObject, Qt
+from PyQt6.QtGui import QKeyEvent
+from PyQt6.QtWidgets import QDateEdit, QHBoxLayout, QToolButton, QWidget
 
 # QDateEdit cannot be empty; its minimum date doubles as "not set" and is
 # displayed via the special value text.
@@ -27,6 +28,19 @@ def render_markdown_html(text: str) -> str:
     </style></head><body>{body}</body></html>"""
 
 
+class OptionalDateEdit(QDateEdit):
+    def reset_to_unknown(self) -> None:
+        self.setDate(_UNSET_DATE)
+
+    def keyPressEvent(self, event: QKeyEvent | None) -> None:
+        # Only Delete resets: Backspace stays free for editing a date section.
+        if event is not None and event.key() == Qt.Key.Key_Delete:
+            self.reset_to_unknown()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class _PopupOpensOnToday(QObject):
     # An unset value is stored as 2000-01-01, so the popup would open there;
     # show the current month instead without changing the value.
@@ -47,8 +61,8 @@ class _PopupOpensOnToday(QObject):
         return False
 
 
-def make_optional_date_edit(max_today: bool = True) -> QDateEdit:
-    edit = QDateEdit()
+def make_optional_date_edit(max_today: bool = True) -> OptionalDateEdit:
+    edit = OptionalDateEdit()
     edit.setCalendarPopup(True)
     edit.setDisplayFormat("yyyy-MM-dd")
     edit.setMinimumDate(_UNSET_DATE)
@@ -60,6 +74,19 @@ def make_optional_date_edit(max_today: bool = True) -> QDateEdit:
     if calendar is not None:
         calendar.installEventFilter(_PopupOpensOnToday(edit))
     return edit
+
+
+def with_clear_button(edit: OptionalDateEdit) -> QWidget:
+    container = QWidget()
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addWidget(edit, 1)
+    button = QToolButton()
+    button.setText("×")
+    button.setToolTip("Reset to unknown (or press Delete in the field)")
+    button.clicked.connect(edit.reset_to_unknown)
+    layout.addWidget(button)
+    return container
 
 
 def read_optional_date(edit: QDateEdit) -> str | None:

@@ -14,7 +14,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from src.ai.planning_review import PlanningReview  # noqa: E402
-from src.ui.common import write_optional_date  # noqa: E402
 from src.ui.planning_window import PlanningWindow  # noqa: E402
 
 # Leaves room for window decorations and display scaling on a Full HD screen.
@@ -120,7 +119,7 @@ class TestAvailabilityStep:
         goals_file.write_text(json.dumps({"outdoor_from": "2027-04-01"}))
         with patch("src.goals.GOALS_PATH", goals_file):
             window = PlanningWindow(Mock())
-            write_optional_date(window.date_outdoor_from, None)
+            window.date_outdoor_from.reset_to_unknown()
             window.spin_max_indoor.setValue(0)
             window._on_save_close()
             stored = json.loads(goals_file.read_text())
