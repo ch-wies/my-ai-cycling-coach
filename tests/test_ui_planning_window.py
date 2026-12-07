@@ -12,7 +12,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
+from src.ai.planning_review import PlanningReview  # noqa: E402
 from src.ui.planning_window import PlanningWindow  # noqa: E402
+
+# Leaves room for window decorations and display scaling on a Full HD screen.
+_MAX_MIN_WIDTH_PX = 900
 
 
 @pytest.fixture
@@ -48,3 +52,25 @@ class TestValidateTarget:
             if "goal dates" in label.text()
         ]
         assert texts
+
+
+class TestWindowFitsScreen:
+    def test_minimum_width_fits_full_hd(self, window: PlanningWindow) -> None:
+        # Regression (story 0018 verification): an unwrapped Season hint label
+        # forced a minimum width of ~1600 px.
+        assert window.minimumSizeHint().width() <= _MAX_MIN_WIDTH_PX
+        for i in range(window.stack.count()):
+            page = window.stack.widget(i)
+            assert page is not None
+            assert page.minimumSizeHint().width() <= _MAX_MIN_WIDTH_PX
+
+    def test_long_review_content_still_fits(self, window: PlanningWindow) -> None:
+        long = "A rather long sentence about recent training and constraints. " * 8
+        window._on_review_finished(
+            PlanningReview(
+                history_summary=long,
+                questions=[{"question": long, "rationale": long}] * 5,
+            )
+        )
+        window._on_review_error(long)
+        assert window.minimumSizeHint().width() <= _MAX_MIN_WIDTH_PX

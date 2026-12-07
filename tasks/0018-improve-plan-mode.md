@@ -1,6 +1,6 @@
 ---
 title: Improve plan mode
-status: done   # see tasks/WORKFLOW.md for the lifecycle
+status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
 release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -160,3 +160,10 @@ Implemented as drafted. The deviations and the decisions the story left open are
   - Cancel persists nothing.
   - `MainWindow` builds with `--test`.
 - Manual Test Plan steps 1–6 (real API calls) are **not yet run**. They are deferred to the combined session with story 0017, as the Test Plan says.
+
+**Status after the workflow change (2026-12-07):** reopened to `in-progress`. Under the updated WORKFLOW.md, `done` requires the manual Test Plan steps to be verified as well. The code is complete and committed; manual steps 2–6 are pending (combined session with story 0017, Part 1 started 2026-12-07). Step 1 (converting an old `goals.json`) can't be done manually any more, because the production folder was reset to a clean state; the automated conversion tests cover it.
+
+### Verification findings
+- **Planning window too wide for a Full HD screen** (manual session, Block A, 2026-12-07): the window could not be made narrower than about 1600 px. Cause: the explanatory labels of the Availability, Season and Background steps had no word wrap, so each forced its full text width as the minimum. The Season hint alone forced 1555 px; it became that long with the goal-date wording from the 0017 amendment.
+  - Fix: a `_hint()` helper in `src/ui/planning_window.py` creates these labels with word wrap. The window's minimum width dropped from 1595 px to 364 px; the widest step is now 330 px.
+  - Guard: `TestWindowFitsScreen` in `tests/test_ui_planning_window.py` asserts the window's and every step's minimum width stays ≤ 900 px, also with five long questions, a long summary and a long error message in the review step. Against the old code, both tests fail with `assert 1595 <= 900`.

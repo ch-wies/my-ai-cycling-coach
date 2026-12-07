@@ -1,6 +1,6 @@
 ---
 title: Deepen intervals.icu integration
-status: done   # see tasks/WORKFLOW.md for the lifecycle
+status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
 release: v6       # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -229,3 +229,8 @@ Implemented as drafted, built on the probe results below. Every decision the sto
     - Calendar (today's sessions not uploaded, today's paired and unpaired events never deleted).
     - New `tests/test_ui_planning_window.py` (offscreen): no target and a target tomorrow are rejected, the day after is accepted, and the Season text mentions goal dates.
   - Manual Test Plan steps 2–7 remain deferred to the combined session with story 0018.
+
+**Status after the workflow change (2026-12-07):** reopened to `in-progress`. Under the updated WORKFLOW.md, `done` requires the manual Test Plan steps to be verified as well. The code is complete and committed; manual steps 2–7 are pending (Part 1 of the combined manual session with story 0018 started 2026-12-07; the calendar sync at startup works with no sessions uploaded yet).
+
+### Verification findings
+- **Forced `tool_choice` rejected by Sonnet 5.5** (found by review before the first real run): `request_sessions()` forced the `submit_sessions` tool, which Sonnet 5.5 answers with a 400. This was fixed in separate story 0019 (before the workflow change): `tool_choice` `auto` + `strict: true` + a prompt instruction, guarded by the shared validating fake in `tests/fake_anthropic.py`, and verified with one real smoke call.

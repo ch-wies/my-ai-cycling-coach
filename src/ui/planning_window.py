@@ -68,6 +68,14 @@ _LEVELS = ["Beginner", "Intermediate", "Advanced"]
 _COL_TARGET, _COL_NAME, _COL_DATE, _COL_PRIORITY, _COL_DESCRIPTION = range(5)
 
 
+def _hint(text: str) -> QLabel:
+    # Without word wrap a QLabel's minimum width is its full text width, which
+    # forced the whole window wider than a Full HD screen.
+    label = QLabel(text)
+    label.setWordWrap(True)
+    return label
+
+
 class PlanningWindow(QDialog):
     def __init__(self, activity_client: IntervalsClient, parent: QWidget | None = None):
         super().__init__(parent)
@@ -168,7 +176,7 @@ class PlanningWindow(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(
-            QLabel(
+            _hint(
                 "For each weekday: rest day, or the longest session you can do and where."
             )
         )
@@ -206,7 +214,7 @@ class PlanningWindow(QDialog):
         layout.addWidget(self.input_goal)
 
         layout.addWidget(
-            QLabel(
+            _hint(
                 "Events and goal dates this season. Tick exactly one as the plan "
                 "target: a race, or a date you want to reach a goal by (e.g. 'End of "
                 "winter FTP block'; describe the goal in the description). The plan "
@@ -240,7 +248,7 @@ class PlanningWindow(QDialog):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addWidget(
-            QLabel(
+            _hint(
                 "Anything else the coach should know: past achievements, injuries, "
                 "recent breaks, constraints, preferences."
             )
