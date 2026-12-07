@@ -12,6 +12,10 @@ from .client import get_client
 
 logger = logging.getLogger(__name__)
 
+# The session list grows with the plan length (~400 output tokens per session
+# incl. thinking); a 19-week plan needs ~40k. Use the model's output maximum.
+SESSIONS_MAX_TOKENS = 128000
+
 SUBMIT_SESSIONS_TOOL_NAME = "submit_sessions"
 SETTINGS = ["indoor", "outdoor"]
 
@@ -201,7 +205,7 @@ def request_sessions(prompt: str, what: str) -> list[dict]:
     client = get_client()
     with client.messages.stream(
         model=AI_MODEL,
-        max_tokens=32768,
+        max_tokens=SESSIONS_MAX_TOKENS,
         system=SESSIONS_SYSTEM,
         tools=[SUBMIT_SESSIONS_TOOL],
         messages=[{"role": "user", "content": prompt}],

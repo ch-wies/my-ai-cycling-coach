@@ -10,6 +10,7 @@ import pytest
 from anthropic.types import ToolUseBlock
 
 from src.ai.plan_adaptor import (
+    ADAPT_MAX_TOKENS,
     _build_log_section,
     _build_user_prompt,
     _extract_text,
@@ -262,6 +263,29 @@ class TestAdaptPlanWritesAdaptedFile:
         ):
             result = adapt_plan(Mock())
         return result, adapted_path
+
+    def test_output_cap(self, tmp_path: Path) -> None:
+        # Regression (story 0018 verification): thinking counts toward the cap.
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text("{}")
+        original = tmp_path / "plan_original.md"
+        original.write_text("Original plan")
+        client = FakeClient(
+            FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
+        )
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "adapted.md"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
+            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
+            patch("src.goals.GOALS_PATH", goals_path),
+            patch("src.ai.plan_adaptor.get_client", return_value=client),
+        ):
+            adapt_plan(Mock())
+        assert ADAPT_MAX_TOKENS == 64000
+        assert client.messages.stream_calls[0]["max_tokens"] == ADAPT_MAX_TOKENS
 
     def test_prepends_header_when_goals_present(self, tmp_path: Path) -> None:
         goals_path = tmp_path / "goals.json"

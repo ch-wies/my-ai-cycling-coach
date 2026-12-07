@@ -1,6 +1,7 @@
 """Training plan generator — plan narrative and structured session list"""
 
 import datetime
+import logging
 import re
 
 from src.constants import (
@@ -16,6 +17,13 @@ from src.data.calendar import save_sessions
 from src.goals import render_planning_context, require_plan_dates
 from .client import get_client
 from .session_list import build_sessions_prompt, request_sessions
+
+logger = logging.getLogger(__name__)
+
+# Sonnet 5.5 thinks by default and thinking counts toward max_tokens; a 19-week
+# plan plus thinking overran 32,768 (story 0018 verification). Streaming keeps
+# this far from any HTTP timeout, and unused headroom costs nothing.
+PLAN_MAX_TOKENS = 64000
 
 # A recent test makes a baseline test at plan start redundant; 6 weeks is the
 # common retest interval (roughly one training block).
@@ -59,7 +67,7 @@ def generate_plan(goals: dict) -> str:
     # stream() has no such ceiling, so it's required at this max_tokens size.
     with client.messages.stream(
         model=AI_MODEL,
-        max_tokens=32768,
+        max_tokens=PLAN_MAX_TOKENS,
         system=(
             "You are an expert cycling coach. Create detailed, structured training plans "
             "that are realistic, evidence-based, and tailored to the athlete's goals and "
@@ -68,6 +76,12 @@ def generate_plan(goals: dict) -> str:
         messages=[{"role": "user", "content": _build_plan_prompt(goals, today)}],
     ) as stream:
         message = stream.get_final_message()
+    logger.info(
+        "Plan generation stop_reason=%s input_tokens=%s output_tokens=%s",
+        message.stop_reason,
+        message.usage.input_tokens,
+        message.usage.output_tokens,
+    )
     _raise_if_truncated(message.stop_reason, "Plan generation")
 
     plan = _extract_text_content(message.content)

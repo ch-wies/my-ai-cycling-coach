@@ -1,4 +1,4 @@
-"""Tests for src/ai/plan_generator.py — pure helper functions only (no API calls)."""
+"""Tests for src/ai/plan_generator.py (API mocked via the shared fake client)."""
 
 import datetime
 import json
@@ -7,13 +7,17 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.fake_anthropic import FakeClient, FakeResponse, FakeUsage
+
 from src.ai.plan_generator import (
     FTP_TEST_MAX_AGE_WEEKS,
+    PLAN_MAX_TOKENS,
     _build_plan_header,
     _build_plan_prompt,
     _extract_text_content,
     _raise_if_truncated,
     clear_derived_plan_data,
+    generate_plan,
     generate_sessions,
     plan_generated_on,
 )
@@ -232,3 +236,76 @@ class TestExtractTextContent:
 
     def test_empty_content_returns_empty_string(self) -> None:
         assert _extract_text_content([]) == ""
+
+
+class _TextBlock:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+class TestGeneratePlan:
+    def _run(
+        self, tmp_path: Path, response: FakeResponse
+    ) -> tuple[FakeClient, Path, str | None, Exception | None]:
+        client = FakeClient(response)
+        plan_path = tmp_path / "plan_original.md"
+        goals = {
+            **GOALS,
+            "events": [
+                {
+                    "name": "Brevet",
+                    "date": (
+                        datetime.date.today() + datetime.timedelta(weeks=12)
+                    ).isoformat(),
+                    "target": True,
+                }
+            ],
+        }
+        plan: str | None = None
+        error: Exception | None = None
+        with (
+            patch("src.ai.plan_generator.get_client", return_value=client),
+            patch("src.ai.plan_generator.PLAN_ORIGINAL_PATH", plan_path),
+            patch("src.ai.plan_generator.APP_DIR", tmp_path),
+        ):
+            try:
+                plan = generate_plan(goals)
+            except RuntimeError as exc:
+                error = exc
+        return client, plan_path, plan, error
+
+    def test_output_cap_leaves_room_for_thinking(self) -> None:
+        # Regression (story 0018 verification): 32,768 tokens were too few for
+        # a 19-week plan plus Sonnet 5.5's default thinking.
+        assert PLAN_MAX_TOKENS == 64000
+
+    def test_request_uses_cap_and_saves_plan(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = FakeResponse(
+            "end_turn", [_TextBlock("Plan body")], FakeUsage(1200, 15000)
+        )
+        with caplog.at_level("INFO", logger="src.ai.plan_generator"):
+            client, plan_path, plan, error = self._run(tmp_path, response)
+        assert error is None
+        assert client.messages.stream_calls[0]["max_tokens"] == PLAN_MAX_TOKENS
+        assert plan is not None and plan.endswith("Plan body")
+        assert plan_path.read_text() == plan
+        assert (
+            "Plan generation stop_reason=end_turn input_tokens=1200 "
+            "output_tokens=15000" in caplog.text
+        )
+
+    def test_truncation_logs_usage_and_saves_nothing(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = FakeResponse(
+            "max_tokens", [_TextBlock("Half a plan")], FakeUsage(1200, 64000)
+        )
+        with caplog.at_level("INFO", logger="src.ai.plan_generator"):
+            _, plan_path, plan, error = self._run(tmp_path, response)
+        assert plan is None
+        assert error is not None and "max_tokens" in str(error)
+        assert not plan_path.exists()
+        assert "stop_reason=max_tokens" in caplog.text
+        assert "output_tokens=64000" in caplog.text

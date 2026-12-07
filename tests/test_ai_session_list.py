@@ -9,6 +9,7 @@ from anthropic.types import ToolUseBlock
 
 from tests.fake_anthropic import FakeClient, FakeResponse
 from src.ai.session_list import (
+    SESSIONS_MAX_TOKENS,
     SUBMIT_SESSIONS_TOOL,
     SUBMIT_SESSIONS_TOOL_NAME,
     build_sessions_prompt,
@@ -168,6 +169,13 @@ class TestRequestSessions:
     def test_tool_call_parsed(self) -> None:
         sessions, _ = _request(_submit([_session()]))
         assert sessions == [_session()]
+
+    def test_output_cap_is_model_maximum(self) -> None:
+        # Regression (story 0018 verification): the list grows with the plan
+        # length; a 19-week plan needs more than the old 32,768 tokens.
+        _, client = _request(_submit([_session()]))
+        assert SESSIONS_MAX_TOKENS == 128000
+        assert client.messages.stream_calls[0]["max_tokens"] == SESSIONS_MAX_TOKENS
 
     def test_tool_not_forced_and_strict(self) -> None:
         # Sonnet 5.5 rejects a forced tool_choice (story 0019); the shared

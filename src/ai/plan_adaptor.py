@@ -22,6 +22,9 @@ from .tools import TOOLS, execute_tools
 
 logger = logging.getLogger(__name__)
 
+# Each turn may rewrite a long plan, with thinking counted toward the cap.
+ADAPT_MAX_TOKENS = 64000
+
 _SYSTEM = (
     "You are an expert cycling coach. You will analyse a training plan against the athlete's "
     "actual completed workouts, identify gaps and achievements, and "
@@ -125,7 +128,7 @@ def adapt_plan(activity_client: IntervalsClient) -> str:
     while True:
         with client.messages.stream(
             model=AI_MODEL,
-            max_tokens=32768,
+            max_tokens=ADAPT_MAX_TOKENS,
             system=_SYSTEM_BLOCKS,
             tools=TOOLS,
             messages=messages,
