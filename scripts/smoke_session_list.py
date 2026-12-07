@@ -25,14 +25,14 @@ _PLAN = """\
 Goal: aerobic base with one quality session per week.
 
 ### Week 1
-- Tuesday: 60 min endurance ride, Zone 2 (60-70% FTP).
-- Thursday: 75 min sweet spot, 3 x 10 min at 88-92% FTP with 5 min easy between, 15 min warm-up ramp.
-- Saturday: 2 h long endurance ride, Zone 2.
+- Tuesday (indoor): 60 min endurance ride, Zone 2 (60-70% FTP).
+- Thursday (indoor): 75 min sweet spot, 3 x 10 min at 88-92% FTP with 5 min easy between, 15 min warm-up ramp.
+- Saturday (outdoor): 2 h long endurance ride, Zone 2.
 
 ### Week 2
-- Tuesday: 60 min endurance ride with 4 x 30 s cadence spin-ups (100-110 rpm).
-- Thursday: 75 min threshold, 2 x 15 min at 95-100% FTP with 5 min easy between.
-- Saturday: 2.5 h long endurance ride, Zone 2.
+- Tuesday (indoor): 60 min endurance ride with 4 x 30 s cadence spin-ups (100-110 rpm).
+- Thursday (indoor): 75 min threshold, 2 x 15 min at 95-100% FTP with 5 min easy between.
+- Saturday (outdoor): 2.5 h long endurance ride, Zone 2.
 """
 
 
@@ -61,8 +61,9 @@ def main() -> int:
     for session in sessions:
         print(
             f"  {session['date']} W{session['week']} {session['phase']:<6} "
-            f"{session['name']} ({session['duration_min']} min)"
+            f"{session['setting']:<7} {session['name']} ({session['duration_min']} min)"
         )
+        print(f"      alternative: {session['alternative'] or '(none)'}")
     first = sessions[0]
     print(f"\nFirst session purpose: {first['purpose']}")
     print(f"First session workout:\n{first['workout']}")

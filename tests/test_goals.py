@@ -113,6 +113,22 @@ class TestLegacyConversion:
             assert load_goals()["events"][0]["name"] == "Target event"
 
 
+class TestAvailabilityLocationDropped:
+    def test_stored_location_dropped_on_load(self, tmp_path: Path) -> None:
+        data = {
+            "availability": {
+                "tue": {"rest": False, "max_minutes": 90, "location": "indoor"},
+                "sat": {"rest": False, "max_minutes": 300, "location": "outdoor"},
+            }
+        }
+        with patch("src.goals.GOALS_PATH", _write(tmp_path / "g.json", data)):
+            goals = load_goals()
+        assert goals["availability"] == {
+            "tue": {"rest": False, "max_minutes": 90},
+            "sat": {"rest": False, "max_minutes": 300},
+        }
+
+
 class TestUpdateGoals:
     def test_partial_update_leaves_other_keys_untouched(self, tmp_path: Path) -> None:
         data = {
@@ -250,7 +266,7 @@ class TestRenderPlanningContext:
     def test_availability_table(self) -> None:
         text = render_planning_context(FULL_GOALS, "T", TODAY)
         assert "| Monday | Rest |" in text
-        assert "| Tuesday | max 90 min, indoor |" in text
+        assert "| Tuesday | max 90 min |" in text
         # Days missing from the stored dict are rendered as rest rather than dropped.
         assert "| Sunday | Rest |" in text
 
@@ -290,3 +306,31 @@ class TestRenderPlanningContext:
     def test_prefer_not_to_say_gender_omitted(self) -> None:
         goals = {"gender": "Prefer not to say", "age_years": 40}
         assert "Gender" not in render_planning_context(goals, "T", TODAY)
+
+
+class TestRenderIndoorOutdoor:
+    def test_outdoor_date_and_indoor_cap(self) -> None:
+        goals = {
+            "availability": {"tue": {"rest": False, "max_minutes": 90}},
+            "outdoor_from": "2027-04-01",
+            "max_indoor_minutes": 120,
+        }
+        text = render_planning_context(goals, "T", TODAY)
+        assert "| Tuesday | max 90 min |" in text
+        assert (
+            "- Outdoor riding realistic from 2027-04-01 (until then indoor only)"
+            in text
+        )
+        assert "- Longest indoor ride: 120 min" in text
+
+    def test_unknown_outdoor_date_and_no_cap(self) -> None:
+        goals = {"availability": {"tue": {"rest": False, "max_minutes": 90}}}
+        text = render_planning_context(goals, "T", TODAY)
+        assert "- Outdoor riding: not set (plan indoors)" in text
+        assert "Longest indoor ride" not in text
+
+    def test_section_rendered_with_only_new_fields(self) -> None:
+        text = render_planning_context({"max_indoor_minutes": 90}, "T", TODAY)
+        assert "### Weekly availability" in text
+        assert "- Longest indoor ride: 90 min" in text
+        assert "| Day |" not in text

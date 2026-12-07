@@ -33,7 +33,6 @@ from src.ai.planning_review import PlanningReview
 from src.constants import PLAN_ORIGINAL_PATH
 from src.data.intervals_api import IntervalsClient
 from src.goals import (
-    LOCATIONS,
     PRIORITIES,
     WEEKDAYS,
     load_goals,
@@ -177,27 +176,36 @@ class PlanningWindow(QDialog):
         layout = QVBoxLayout(page)
         layout.addWidget(
             _hint(
-                "For each weekday: rest day, or the longest session you can do and where."
+                "For each weekday: rest day, or the longest session you can do. "
+                "Whether a session is ridden indoors or outdoors is planned per "
+                "session from the settings below; each session also gets a note on "
+                "how to ride it in the other setting."
             )
         )
         grid = QGridLayout()
-        self._availability_rows: dict[str, tuple[QCheckBox, QSpinBox, QComboBox]] = {}
+        self._availability_rows: dict[str, tuple[QCheckBox, QSpinBox]] = {}
         for row, (key, label) in enumerate(WEEKDAYS):
             rest = QCheckBox("Rest")
             minutes = QSpinBox()
             minutes.setRange(15, 720)
             minutes.setSingleStep(15)
             minutes.setSuffix(" min max")
-            location = QComboBox()
-            location.addItems(LOCATIONS)
             rest.toggled.connect(minutes.setDisabled)
-            rest.toggled.connect(location.setDisabled)
             grid.addWidget(QLabel(label), row, 0)
             grid.addWidget(rest, row, 1)
             grid.addWidget(minutes, row, 2)
-            grid.addWidget(location, row, 3)
-            self._availability_rows[key] = (rest, minutes, location)
+            self._availability_rows[key] = (rest, minutes)
         layout.addLayout(grid)
+
+        form = QFormLayout()
+        self.date_outdoor_from = make_optional_date_edit(max_today=False)
+        form.addRow("Outdoor riding realistic from:", self.date_outdoor_from)
+        self.spin_max_indoor = QSpinBox()
+        self.spin_max_indoor.setRange(0, 600)
+        self.spin_max_indoor.setSingleStep(15)
+        self.spin_max_indoor.setSuffix(" min  (0 = no limit)")
+        form.addRow("Longest indoor ride:", self.spin_max_indoor)
+        layout.addLayout(form)
         layout.addStretch(1)
         return page
 
@@ -350,11 +358,12 @@ class PlanningWindow(QDialog):
         self.combo_level.setCurrentText(g.get("experience_level") or "Intermediate")
 
         availability = g.get("availability") or {}
-        for key, (rest, minutes, location) in self._availability_rows.items():
+        for key, (rest, minutes) in self._availability_rows.items():
             day = availability.get(key) or {}
             rest.setChecked(bool(day.get("rest")))
             minutes.setValue(int(day.get("max_minutes") or 60))
-            location.setCurrentText(day.get("location") or "either")
+        write_optional_date(self.date_outdoor_from, g.get("outdoor_from"))
+        self.spin_max_indoor.setValue(int(g.get("max_indoor_minutes") or 0))
 
         self.input_goal.setPlainText(g.get("main_goal") or "")
         for event in g.get("events") or []:
@@ -382,13 +391,18 @@ class PlanningWindow(QDialog):
                 g[key] = value
 
         g["availability"] = {
-            key: {
-                "rest": rest.isChecked(),
-                "max_minutes": minutes.value(),
-                "location": location.currentText(),
-            }
-            for key, (rest, minutes, location) in self._availability_rows.items()
+            key: {"rest": rest.isChecked(), "max_minutes": minutes.value()}
+            for key, (rest, minutes) in self._availability_rows.items()
         }
+        season_settings = {
+            "outdoor_from": read_optional_date(self.date_outdoor_from),
+            "max_indoor_minutes": self.spin_max_indoor.value() or None,
+        }
+        for key, value in season_settings.items():
+            if value is None:
+                g.pop(key, None)
+            else:
+                g[key] = value
 
         g["main_goal"] = self.input_goal.toPlainText().strip()
         g["events"] = self._collect_events()

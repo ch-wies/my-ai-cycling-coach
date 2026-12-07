@@ -102,7 +102,7 @@ class TestBuildPlanHeader:
         assert "Finish the brevet" in header
         assert "Brevet 600 (plan target)" in header
         assert "280 W (tested 2026-11-01, 5 weeks ago)" in header
-        assert "| Tuesday | max 90 min, indoor |" in header
+        assert "| Tuesday | max 90 min |" in header
         assert "No injuries" in header
         assert "Easy base weeks." in header
         assert "**A:** Yes" in header
@@ -138,7 +138,7 @@ class TestBuildPlanPrompt:
 
     def test_contains_rendered_context(self) -> None:
         prompt = _build_plan_prompt(GOALS, TODAY)
-        assert "| Tuesday | max 90 min, indoor |" in prompt
+        assert "| Tuesday | max 90 min |" in prompt
         assert "Spring 200" in prompt
         assert "Easy base weeks." in prompt
         assert "**Q:** Trainer?" in prompt
@@ -162,6 +162,20 @@ class TestBuildPlanPrompt:
         prompt = _build_plan_prompt(GOALS, TODAY)
         for key in ("event_name", "weeks_until_event", "additional_notes"):
             assert key not in prompt
+
+    def test_indoor_outdoor_rules(self) -> None:
+        goals = {**GOALS, "outdoor_from": "2027-04-01", "max_indoor_minutes": 120}
+        prompt = _build_plan_prompt(goals, TODAY)
+        assert "## Indoor and outdoor" in prompt
+        assert "Indoor or outdoor is decided per session, not per weekday" in prompt
+        assert "plan every session indoors" in prompt
+        assert "written for the indoor trainer" in prompt
+        assert "Long endurance rides are planned outdoors" in prompt
+        assert "15–25 % more time outdoors" in prompt
+        assert "Setting (indoor/outdoor)" in prompt
+        assert "Outdoor riding realistic from 2027-04-01" in prompt
+        assert "Longest indoor ride: 120 min" in prompt
+        assert "respect the indoor/outdoor setting" not in prompt
 
     def test_raises_without_target(self) -> None:
         goals = {**GOALS, "events": []}

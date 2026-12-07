@@ -16,7 +16,6 @@ WEEKDAYS: list[tuple[str, str]] = [
     ("sat", "Saturday"),
     ("sun", "Sunday"),
 ]
-LOCATIONS = ["either", "indoor", "outdoor"]
 PRIORITIES = ["A", "B", "C"]
 
 _LEGACY_KEYS = (
@@ -46,7 +45,7 @@ def load_goals() -> dict:
         return {}
     if not isinstance(goals, dict):
         return {}
-    return _convert_legacy(goals)
+    return _drop_availability_location(_convert_legacy(goals))
 
 
 def _convert_legacy(goals: dict) -> dict:
@@ -68,6 +67,17 @@ def _convert_legacy(goals: dict) -> dict:
     if "background" not in converted and goals.get("additional_notes"):
         converted["background"] = goals["additional_notes"]
     return converted
+
+
+def _drop_availability_location(goals: dict) -> dict:
+    # Indoor/outdoor used to be a per-weekday setting; it is now decided per
+    # session (season, weather, session type), so a stored location is stale.
+    availability = goals.get("availability")
+    if isinstance(availability, dict):
+        for day in availability.values():
+            if isinstance(day, dict):
+                day.pop("location", None)
+    return goals
 
 
 def save_goals(goals: dict) -> None:
@@ -159,16 +169,30 @@ def _athlete_section(goals: dict, today: datetime.date) -> str:
 
 def _availability_section(goals: dict) -> str:
     availability = goals.get("availability") or {}
-    if not availability:
+    outdoor_from = _parse_date(goals.get("outdoor_from"))
+    max_indoor = goals.get("max_indoor_minutes")
+    if not availability and outdoor_from is None and not max_indoor:
         return ""
-    lines = ["### Weekly availability", "", "| Day | Availability |", "|---|---|"]
-    for key, label in WEEKDAYS:
-        day = availability.get(key) or {}
-        if day.get("rest") or not day.get("max_minutes"):
-            value = "Rest"
-        else:
-            value = f"max {day['max_minutes']} min, {day.get('location') or 'either'}"
-        lines.append(f"| {label} | {value} |")
+    lines = ["### Weekly availability", ""]
+    if availability:
+        lines += ["| Day | Availability |", "|---|---|"]
+        for key, label in WEEKDAYS:
+            day = availability.get(key) or {}
+            if day.get("rest") or not day.get("max_minutes"):
+                value = "Rest"
+            else:
+                value = f"max {day['max_minutes']} min"
+            lines.append(f"| {label} | {value} |")
+        lines.append("")
+    if outdoor_from is not None:
+        lines.append(
+            f"- Outdoor riding realistic from {outdoor_from.isoformat()} "
+            "(until then indoor only)"
+        )
+    else:
+        lines.append("- Outdoor riding: not set (plan indoors)")
+    if max_indoor:
+        lines.append(f"- Longest indoor ride: {max_indoor} min")
     return "\n".join(lines)
 
 

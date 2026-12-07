@@ -37,6 +37,8 @@ def _session(date: str, name: str = "Endurance", week: int = 1) -> dict:
         "duration_min": 60,
         "purpose": "Aerobic base.",
         "workout": "Main Set\n- 60m 65%",
+        "setting": "indoor",
+        "alternative": "Outdoors: steady flat road, about 10 min longer.",
     }
 
 
@@ -119,9 +121,30 @@ class TestEventMapping:
             "start_date_local": "2026-12-08T00:00:00",
             "name": "Endurance",
             "moving_time": 3600,
-            "description": "Aerobic base.\n\nMain Set\n- 60m 65%",
+            "description": (
+                "Aerobic base.\n\n"
+                "Outdoors: steady flat road, about 10 min longer.\n\n"
+                "Main Set\n- 60m 65%"
+            ),
+            "indoor": True,
             "external_id": "aicoach-2026-12-08-1",
         }
+
+    def test_outdoor_session_and_empty_alternative(self) -> None:
+        session = {**_session("2026-12-12"), "setting": "outdoor", "alternative": " "}
+        event = session_to_event(session, "aicoach-2026-12-12-1")
+        assert event["indoor"] is False
+        assert event["description"] == "Aerobic base.\n\nMain Set\n- 60m 65%"
+
+    def test_session_saved_before_setting_existed_maps_to_indoor(self) -> None:
+        session = {
+            k: v
+            for k, v in _session("2026-12-08").items()
+            if k not in ("setting", "alternative")
+        }
+        event = session_to_event(session, "aicoach-2026-12-08-1")
+        assert event["indoor"] is True
+        assert event["description"] == "Aerobic base.\n\nMain Set\n- 60m 65%"
 
     def test_external_ids_numbered_per_day(self) -> None:
         sessions = [
@@ -261,6 +284,19 @@ class TestSyncCalendar:
         assert second["week"] == 2
         assert second["activity_id"] is None
         assert load_snapshot() == snapshot
+
+    def test_snapshot_setting_from_event_indoor_flag(
+        self, paths: dict[str, Path]
+    ) -> None:
+        save_sessions(paths["current"], [_session("2026-12-08")], uploaded=True)
+        client = _FakeClient(
+            events=[
+                {**_event("aicoach-2026-12-08-1", "2026-12-08"), "indoor": True},
+                {**_event("aicoach-2026-12-09-1", "2026-12-09"), "indoor": False},
+            ]
+        )
+        snapshot = sync_calendar(client, TODAY)  # type: ignore[arg-type]
+        assert [s["setting"] for s in snapshot["sessions"]] == ["indoor", "outdoor"]
 
     def test_sync_range_from_original_start_to_current_end_plus_margin(
         self, paths: dict[str, Path]

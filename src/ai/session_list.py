@@ -13,6 +13,7 @@ from .client import get_client
 logger = logging.getLogger(__name__)
 
 SUBMIT_SESSIONS_TOOL_NAME = "submit_sessions"
+SETTINGS = ["indoor", "outdoor"]
 
 SUBMIT_SESSIONS_TOOL: ToolParam = {
     "name": SUBMIT_SESSIONS_TOOL_NAME,
@@ -56,6 +57,19 @@ SUBMIT_SESSIONS_TOOL: ToolParam = {
                             "type": "string",
                             "description": "Structured workout in intervals.icu workout-builder syntax",
                         },
+                        "setting": {
+                            "type": "string",
+                            "enum": SETTINGS,
+                            "description": "Where the session is planned: indoor trainer or outdoor ride",
+                        },
+                        "alternative": {
+                            "type": "string",
+                            "description": (
+                                "One or two plain sentences on how to ride this session in "
+                                "the other setting; never lines starting with '-'. May be "
+                                "empty if it makes no difference."
+                            ),
+                        },
                     },
                     "required": [
                         "date",
@@ -65,6 +79,8 @@ SUBMIT_SESSIONS_TOOL: ToolParam = {
                         "duration_min",
                         "purpose",
                         "workout",
+                        "setting",
+                        "alternative",
                     ],
                     "additionalProperties": False,
                 },
@@ -89,6 +105,8 @@ _REQUIRED_FIELDS: dict[str, type] = {
     "duration_min": int,
     "purpose": str,
     "workout": str,
+    "setting": str,
+    "alternative": str,
 }
 
 _WORKOUT_SYNTAX = """\
@@ -137,6 +155,8 @@ def build_sessions_prompt(
 ## Requirements
 - Include every training session of the plan — typically 2–6 per week. Do not include rest days.
 - date: calculated from the plan start date {plan_start.isoformat()}; no session before that date; week: 1 to {weeks}.
+- setting: take it from the plan (indoor trainer or outdoor ride).
+- alternative: one or two plain sentences on riding the session in the other setting, never lines starting with "-". For a trainer session: how to ride it outdoors (terrain, how to pace the intervals, extra time for coasting). For an outdoor ride: the indoor fallback (shorter and denser, within the longest indoor ride if one is set). Leave it empty only if the setting makes no difference.
 - Submit all sessions in exactly one {SUBMIT_SESSIONS_TOOL_NAME} call, ordered by date; do not answer in text.
 
 {_WORKOUT_SYNTAX}
@@ -165,6 +185,10 @@ def validate_sessions(raw: Any) -> list[dict]:
             raise ValueError(
                 f"submit_sessions: session {i} has invalid date {session['date']!r}"
             ) from e
+        if session["setting"] not in SETTINGS:
+            raise ValueError(
+                f"submit_sessions: session {i} has invalid setting {session['setting']!r}"
+            )
         if session["duration_min"] <= 0:
             raise ValueError(
                 f"submit_sessions: session {i} has non-positive duration_min"

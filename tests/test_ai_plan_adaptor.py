@@ -207,7 +207,7 @@ class TestBuildUserPromptPlanningContext:
             prompt = _build_user_prompt(
                 original_plan="plan text", today="2026-12-06", goals=_WINDOW_GOALS
             )
-        assert "| Tuesday | max 90 min, indoor |" in prompt
+        assert "| Tuesday | max 90 min |" in prompt
         assert "Brevet 600 (plan target)" in prompt
         assert "Easy base weeks." in prompt
         assert "**A:** Yes" in prompt
@@ -375,6 +375,8 @@ def _session(date: str, name: str = "Endurance") -> dict:
         "duration_min": 60,
         "purpose": "Aerobic base.",
         "workout": "Main Set\n- 60m 65%",
+        "setting": "indoor",
+        "alternative": "Outdoors: steady flat road, about 10 min longer.",
     }
 
 

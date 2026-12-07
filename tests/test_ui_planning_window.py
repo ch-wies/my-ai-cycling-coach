@@ -1,6 +1,7 @@
 """Tests for the planning window's plan-target validation (offscreen Qt, no API calls)."""
 
 import datetime
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -13,6 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from src.ai.planning_review import PlanningReview  # noqa: E402
+from src.ui.common import write_optional_date  # noqa: E402
 from src.ui.planning_window import PlanningWindow  # noqa: E402
 
 # Leaves room for window decorations and display scaling on a Full HD screen.
@@ -74,3 +76,47 @@ class TestWindowFitsScreen:
         )
         window._on_review_error(long)
         assert window.minimumSizeHint().width() <= _MAX_MIN_WIDTH_PX
+
+
+class TestAvailabilityStep:
+    def test_no_location_widgets(self, window: PlanningWindow) -> None:
+        from PyQt6.QtWidgets import QComboBox
+
+        page = window.stack.widget(1)
+        assert page is not None
+        assert page.findChildren(QComboBox) == []
+
+    def test_new_fields_round_trip(self, tmp_path: Path) -> None:
+        _app = QApplication.instance() or QApplication([])
+        goals_file = tmp_path / "goals.json"
+        goals_file.write_text(
+            json.dumps(
+                {
+                    "availability": {
+                        "tue": {"rest": False, "max_minutes": 90, "location": "indoor"}
+                    },
+                    "outdoor_from": "2027-04-01",
+                    "max_indoor_minutes": 120,
+                }
+            )
+        )
+        with patch("src.goals.GOALS_PATH", goals_file):
+            window = PlanningWindow(Mock())
+            window._on_save_close()
+            stored = json.loads(goals_file.read_text())
+        assert stored["outdoor_from"] == "2027-04-01"
+        assert stored["max_indoor_minutes"] == 120
+        assert stored["availability"]["tue"] == {"rest": False, "max_minutes": 90}
+
+    def test_unknown_and_zero_are_not_stored(self, tmp_path: Path) -> None:
+        _app = QApplication.instance() or QApplication([])
+        goals_file = tmp_path / "goals.json"
+        goals_file.write_text(json.dumps({"outdoor_from": "2027-04-01"}))
+        with patch("src.goals.GOALS_PATH", goals_file):
+            window = PlanningWindow(Mock())
+            write_optional_date(window.date_outdoor_from, None)
+            window.spin_max_indoor.setValue(0)
+            window._on_save_close()
+            stored = json.loads(goals_file.read_text())
+        assert "outdoor_from" not in stored
+        assert "max_indoor_minutes" not in stored

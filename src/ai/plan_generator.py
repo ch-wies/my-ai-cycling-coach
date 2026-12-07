@@ -124,12 +124,19 @@ def _build_plan_prompt(goals: dict, today: datetime.date) -> str:
 
 {context}
 
-The weekly availability table is binding: never schedule a session on a rest day or longer than that day's maximum duration, and respect the indoor/outdoor setting. Treat the recent-training summary and the clarification answers as the athlete's current situation.
+The weekly availability table is binding: never schedule a session on a rest day or longer than that day's maximum duration. Treat the recent-training summary and the clarification answers as the athlete's current situation.
+
+## Indoor and outdoor
+Indoor or outdoor is decided per session, not per weekday:
+- Before the date from which outdoor riding is realistic (or if none is set), plan every session indoors, and never longer than the longest indoor ride if one is given.
+- From that date on, structured interval sessions are still written for the indoor trainer (precise power, no coasting). Long endurance rides are planned outdoors on days whose maximum duration allows them; they build the durability, bike handling and fuelling that long events need.
+- Outdoor durations account for coasting: plan roughly 15–25 % more time outdoors than indoors for the same training load.
+- The athlete decides on the day (weather), so every session must also be rideable in the other setting; the session list will carry a short note for that.
 
 ## Required plan structure
 1. **Overview**: Summarise the training approach and explain why it fits the available {weeks} weeks and the athlete's profile.
 2. **Phase breakdown**: Divide the {weeks} weeks into phases (e.g. Base, Build, Peak, Taper) with exact calendar week ranges and the goal of each phase.
-3. **Weekly structure**: For each phase, show a typical training week as a table with columns: Day | Session type | Duration | Intensity | Purpose.
+3. **Weekly structure**: For each phase, show a typical training week as a table with columns: Day | Session type | Setting (indoor/outdoor) | Duration | Intensity | Purpose.
 4. **Key workouts**: Describe 2–3 signature workouts per phase with full instructions (warm-up, intervals, cool-down).
 5. **Progression**: How training load increases week-to-week and the criteria for a recovery week.
 6. **Metrics to track**: What the athlete should monitor to confirm the plan is working.

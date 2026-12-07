@@ -67,13 +67,21 @@ def assign_external_ids(
 
 
 def session_to_event(session: dict, external_id: str) -> dict:
+    # Free text before the workout sections parses safely in intervals.icu;
+    # text after them could be read as workout steps.
+    parts = [session["purpose"]]
+    if alternative := (session.get("alternative") or "").strip():
+        parts.append(alternative)
+    parts.append(session["workout"])
     return {
         "category": "WORKOUT",
         "type": "Ride",
         "start_date_local": f"{session['date']}T00:00:00",
         "name": session["name"],
         "moving_time": int(session["duration_min"]) * 60,
-        "description": f"{session['purpose']}\n\n{session['workout']}",
+        "description": "\n\n".join(parts),
+        # Sessions saved before the setting existed were all planned indoors.
+        "indoor": session.get("setting", "indoor") == "indoor",
         "external_id": external_id,
     }
 
@@ -189,6 +197,7 @@ def sync_calendar(client: IntervalsClient, today: datetime.date) -> dict:
                     "name": event.get("name") or "",
                     "duration_min": round(moving_time / 60) if moving_time else None,
                     "description": event.get("description") or "",
+                    "setting": "indoor" if event.get("indoor") else "outdoor",
                     "week": plan.get("week"),
                     "phase": plan.get("phase"),
                     "activity_id": str(activity_id) if activity_id else None,

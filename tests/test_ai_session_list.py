@@ -9,6 +9,7 @@ from anthropic.types import ToolUseBlock
 
 from tests.fake_anthropic import FakeClient, FakeResponse
 from src.ai.session_list import (
+    SUBMIT_SESSIONS_TOOL,
     SUBMIT_SESSIONS_TOOL_NAME,
     build_sessions_prompt,
     request_sessions,
@@ -32,6 +33,8 @@ def _session(**overrides: Any) -> dict:
         "duration_min": 60,
         "purpose": "Aerobic base.",
         "workout": "Main Set\n- 60m 65%",
+        "setting": "indoor",
+        "alternative": "Outdoors: steady flat road, about 10 min longer.",
     }
     session.update(overrides)
     return session
@@ -91,6 +94,22 @@ class TestBuildSessionsPrompt:
         assert SUBMIT_SESSIONS_TOOL_NAME in prompt
 
 
+class TestSessionSchema:
+    def test_setting_and_alternative_in_strict_schema(self) -> None:
+        schema: Any = SUBMIT_SESSIONS_TOOL["input_schema"]
+        item = schema["properties"]["sessions"]["items"]
+        assert item["properties"]["setting"]["enum"] == ["indoor", "outdoor"]
+        assert item["properties"]["alternative"]["type"] == "string"
+        assert {"setting", "alternative"} <= set(item["required"])
+
+    def test_prompt_explains_setting_and_alternative(self) -> None:
+        prompt = build_sessions_prompt("plan", GOALS, TODAY)
+        assert "- setting: take it from the plan" in prompt
+        assert "- alternative:" in prompt
+        assert 'never lines starting with "-"' in prompt
+        assert "indoor fallback" in prompt
+
+
 class TestValidateSessions:
     def test_valid_sessions_sorted_by_date(self) -> None:
         result = validate_sessions(
@@ -124,6 +143,18 @@ class TestValidateSessions:
         del session["phase"]
         with pytest.raises(ValueError, match="phase"):
             validate_sessions([session])
+
+    def test_invalid_setting_raises(self) -> None:
+        with pytest.raises(ValueError, match="setting"):
+            validate_sessions([_session(setting="garage")])
+
+    def test_empty_alternative_allowed(self) -> None:
+        assert validate_sessions([_session(alternative="")])[0]["alternative"] == ""
+
+    def test_outdoor_setting_accepted(self) -> None:
+        assert validate_sessions([_session(setting="outdoor")])[0]["setting"] == (
+            "outdoor"
+        )
 
     def test_non_list_raises(self) -> None:
         with pytest.raises(ValueError):

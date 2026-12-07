@@ -281,7 +281,7 @@ class TestBuildSystemLiveGoals:
             )
         )
         text = "".join(b["text"] for b in self._blocks(session, tmp_path, goals_path))
-        assert "| Saturday | max 300 min, outdoor |" in text
+        assert "| Saturday | max 300 min |" in text
         assert "Brevet 600 (plan target)" in text
         assert "Ultra finisher." in text
         assert "Easy weeks." in text
