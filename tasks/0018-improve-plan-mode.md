@@ -180,7 +180,7 @@ Implemented as drafted. The deviations and the decisions the story left open are
     - `tests/test_ui_planning_window.py` saves after `reset_to_unknown()` and checks that the key is not stored.
     - Headless check: in the Training tab, "×" on Last FTP test removed `ftp_tested_on` from `goals.json` and kept the other keys. The planning window's minimum width is still 364 px.
 - **The first real generation hit the output cap** (manual session, 2026-12-07, a 19-week plan). The request streamed for about 4 minutes (21:59:20 → 22:03:10) and ended with `stop_reason=max_tokens`. `_raise_if_truncated` raised before anything was saved, so no plan existed afterwards. The athlete's inputs were safe in `goals.json`. Cost of the failed call: roughly $0.35.
-  - Cause: `generate_plan` used `max_tokens=32768`. Sonnet 5.5 runs adaptive thinking by default, and thinking counts toward `max_tokens`. The generator logged no usage, so the split between thinking and plan text is unknown. The session list would have failed next: at ~400 output tokens per session (smoke runs, thinking included), the ~90+ sessions of a 19-week plan need ~35–40k tokens, also above its 32,768 cap.
+  - Cause: `generate_plan` used `max_tokens=32768`. Sonnet 5.5 runs adaptive thinking by default, and thinking counts toward `max_tokens`. The generator logged no usage at the time. The successful retry with the fix logged 37,920 output tokens for the plan, which confirms that 32,768 was too low. The session list would have failed next: at ~400 output tokens per session (smoke runs, thinking included), the ~90+ sessions of a 19-week plan need ~35–40k tokens, also above its 32,768 cap.
   - Fix:
     - The caps become module constants: `PLAN_MAX_TOKENS = 64000` (`src/ai/plan_generator.py`), `SESSIONS_MAX_TOKENS = 128000` (`src/ai/session_list.py`, the model's maximum, since the list grows with the plan length) and `ADAPT_MAX_TOKENS = 64000` (`src/ai/plan_adaptor.py`). All three calls already stream, so a large cap causes no timeout. Unused headroom costs nothing; the worst case per call rises to about $0.65 (plan) and $1.30 (session list).
     - `generate_plan` now logs `stop_reason`, input and output tokens before the truncation check, like the session list and the adaptor already did.
@@ -188,4 +188,15 @@ Implemented as drafted. The deviations and the decisions the story left open are
   - Guards:
     - `TestGeneratePlan` in `tests/test_ai_plan_generator.py` (shared fake client): the request uses `PLAN_MAX_TOKENS`; usage is logged; on success the plan is saved; on `max_tokens` the error names it, usage is logged and no file is written.
     - `test_output_cap_is_model_maximum` (`tests/test_ai_session_list.py`) and `test_output_cap` (`tests/test_ai_plan_adaptor.py`) pin the caps sent in the requests.
-  - `ruff`, `mypy`, `pytest` pass (469 tests). The real check is the next generation in the manual session.
+  - `ruff`, `mypy`, `pytest` pass (469 tests).   - Real check (2026-12-07, retry): plan generation `end_turn` with 2,989 input / 37,920 output tokens; session list `tool_use` with 12,100 input / 26,683 output tokens; 60 events uploaded.
+
+**Manual verification, Part 1** (combined session with 0017, 2026-12-07; checks run and reported by the athlete):
+- Verified: step 2 (quick-edit and window edits both in `goals.json`), step 3 (AI review summary and questions), step 4 (full context in step 6; the plan respects availability, ends at the target, follows the FTP test rule; header with "Generated on"), step 6 (Cancel discards), and the chat part of step 5.
+- The findings above (window width, date pickers, reset to unknown, output caps) were fixed during the session.
+- Real-API cost of Part 1 from `app.log`, roughly $1.10:
+  - about $0.05 per review, run twice;
+  - about $0.35 for the failed generation;
+  - about $0.39 for the successful generation;
+  - about $0.29 for the session list;
+  - a few cents of chat.
+- **Pending (Part 2):** the adaptation part of step 5 (run Adapt and check it sees the context). This needs a few days of riding, so the story stays `in-progress`.

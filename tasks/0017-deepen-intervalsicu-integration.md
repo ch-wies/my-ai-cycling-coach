@@ -30,7 +30,7 @@ Pull (session state) and push (plan upload) are kept in one story on purpose: th
 - [ ] The planning window, Training tab and prompts word the plan target so that it can be a race or a goal date (e.g. "End of winter FTP block").
 - [ ] After a plan is adapted, the app's unpaired events dated tomorrow or later are replaced by the adapted sessions; today's and past events, events already paired with an activity and events not created by the app are never modified or deleted.
 - [ ] If the upload fails after a successful generation/adaptation, the plan and the local session files are still saved, the user gets a warning, and a "Sync" action retries the upload (idempotent).
-- [ ] At startup (in a background worker) and on "Sync", the app fetches its events and their paired activities from intervals.icu and stores them as the calendar snapshot; the UI stays responsive and the app still starts when intervals.icu is unreachable (last snapshot shown, with a status message).
+- [ ] At startup (in a background worker) and on "Sync", the app fetches its events and their paired activities from intervals.icu and stores them as the calendar snapshot; the UI stays responsive, and a failed sync (e.g. intervals.icu unreachable) keeps the last snapshot and shows a status message instead of breaking the Training tab. *(Narrowed 2026-12-07, see Verification findings: starting the whole app offline is out of scope.)*
 - [ ] The Sessions table is built from the calendar snapshot and shows, per session: date, week, phase, name, duration, status (completed / missed / today / planned) and the date of the paired activity. Moving or editing a workout in intervals.icu is reflected after the next sync. Selecting a session shows its full description (purpose + workout).
 - [ ] The Completed/Comment columns, `sessions_log.json` and all code reading/writing it are removed; the adaptor's log section and the chat's session table are built from the calendar snapshot.
 - [ ] The adaptor syncs before it runs, so it sees the current calendar state.
@@ -86,10 +86,12 @@ Manual (real intervals.icu writes, and API calls for generation/adaptation, whic
 3. Complete or pair a ride; press Sync; check the session shows as completed with the activity date, and an unpaired past session shows as missed.
 4. Move a future workout to another day in intervals.icu; Sync; check the table reflects the move.
 5. Add a manual note/event in intervals.icu; run Adapt Plan; check future unpaired app events are replaced, while past/paired app events and the manual entry are untouched.
-6. Start the app offline; check it starts, shows the last snapshot and a status message.
+6. ~~Start the app offline; check it starts, shows the last snapshot and a status message.~~ Dropped 2026-12-07 (see Verification findings). The failed-sync path is covered by the automated tests (unreachable API keeps the snapshot and reports the error).
 7. Ask the chat about recent adherence; check it uses the completion data from intervals.icu.
 
 ## Out of Scope
+
+- Starting the app without a network connection (decided during verification, 2026-12-07; see Verification findings).
 
 <!-- Explicit non-goals, to prevent scope creep during implementation. -->
 
@@ -234,3 +236,22 @@ Implemented as drafted, built on the probe results below. Every decision the sto
 
 ### Verification findings
 - **Forced `tool_choice` rejected by Sonnet 5.5** (found by review before the first real run): `request_sessions()` forced the `submit_sessions` tool, which Sonnet 5.5 answers with a 400. This was fixed in separate story 0019 (before the workflow change): `tool_choice` `auto` + `strict: true` + a prompt instruction, guarded by the shared validating fake in `tests/fake_anthropic.py`, and verified with one real smoke call.
+- **The app does not start offline** (manual session, Block E, 2026-12-07). Cause:
+  - The calendar sync from this story behaves as designed offline. The background worker caught the `IntervalsClientError` and logged "calendar sync failed".
+  - The app still exits, because of the activity viewer's code, not this story's: `MainWindow.__init__` calls `_load_recent_activities()`, which calls `list_activities()` directly and doesn't catch the error ([src/ui/main_window.py](../src/ui/main_window.py)). The window is never built.
+  - The exception doesn't reach `app.log`, because unhandled exceptions are not logged.
+
+  **Decision (athlete, 2026-12-07):** the app doesn't need to work offline for now, so no fix.
+  - The acceptance criterion is narrowed to what this story owns: a failed sync keeps the last snapshot and shows a status message.
+  - Manual step 6 is dropped.
+  - Offline start is listed under Out of Scope. If it's wanted later, it is a story of its own (activity viewer start-up, plus logging of unhandled exceptions).
+
+**Manual verification, Part 1** (2026-12-07; checks run and reported by the athlete):
+- Verified:
+  - step 1 (probe, earlier);
+  - step 2: old events deleted, then a real generation uploaded 60 events from tomorrow on as structured workouts with correct dates, durations and names;
+  - the Sessions tab lists them as planned with week, phase and setting;
+  - the plan-target and plan-start amendment;
+  - the calendar sync at startup.
+- Step 6 was dropped (see Verification findings).
+- **Pending (Part 2, after some rides):** step 3 (completed/missed after a sync), step 4 (moved workout), step 5 (Adapt replaces only future unpaired app events), step 7 (chat adherence). Until then the story stays `in-progress`.

@@ -1,6 +1,6 @@
 ---
 title: Plan indoor/outdoor by session type and season, not by weekday
-status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -22,13 +22,13 @@ Found during the combined manual session of stories 0017/0018 (Block A, 2026-12-
 
 <!-- Checklist of concrete, verifiable outcomes. -->
 
-- [ ] Availability per weekday is rest or a maximum duration only; the indoor/outdoor setting is gone from the planning window, the store and the rendered context. A stored `location` from 0018 is ignored (dropped on load).
-- [ ] The Availability step captures "Outdoor riding realistic from" (optional date) and "Longest indoor ride" (minutes, 0 = no limit); both are stored and shown in the rendered planning context.
-- [ ] The generation prompt states the indoor/outdoor rules (see Technical Decisions); the weekly structure the plan describes says for each session whether it is planned indoors or outdoors.
-- [ ] Every session in the session list has a `setting` (indoor / outdoor) and an `alternative`: how to ride it in the other setting.
+- [x] Availability per weekday is rest or a maximum duration only; the indoor/outdoor setting is gone from the planning window, the store and the rendered context. A stored `location` from 0018 is ignored (dropped on load).
+- [x] The Availability step captures "Outdoor riding realistic from" (optional date) and "Longest indoor ride" (minutes, 0 = no limit); both are stored and shown in the rendered planning context.
+- [x] The generation prompt states the indoor/outdoor rules (see Technical Decisions); the weekly structure the plan describes says for each session whether it is planned indoors or outdoors.
+- [x] Every session in the session list has a `setting` (indoor / outdoor) and an `alternative`: how to ride it in the other setting.
   - The setting sets the intervals.icu event's `indoor` flag and shows as a "Setting" column in the Sessions tab, read back from intervals.icu on sync.
   - The alternative appears in the intervals.icu event description and in the Sessions tab's detail pane.
-- [ ] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
+- [x] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
 
 ## Technical Decisions
 
@@ -152,4 +152,12 @@ Implemented as drafted. The manual part is pending (see Status), so the story st
     - `TestAvailabilityStep.test_hint_says_trainer_time`.
   - `ruff`, `mypy`, `pytest` pass (457 tests).
 
-**Status:** the manual Test Plan item (a real generation with the outdoor date and indoor cap set, then checking intervals.icu) is pending and runs in Block C/D of the combined 0017/0018 manual session.
+**Manual verification** (combined 0017/0018 session, Part 1, 2026-12-07; checks run and reported by the athlete): a real 19-week generation with the outdoor date and the indoor cap set. Results:
+- the winter sessions are indoor and within the cap;
+- long rides after the outdoor date are outdoor;
+- in intervals.icu, every event shows the alternative between purpose and workout, and the workout still parses (power graph);
+- the indoor flag matches the Setting column after a sync.
+
+The Availability step's trainer-time hint and the date-picker fixes (see 0018) were in place.
+
+**Status:** done. All acceptance criteria are met, and the automated and manual Test Plan are verified.
