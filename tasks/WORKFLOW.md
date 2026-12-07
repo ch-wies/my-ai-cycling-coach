@@ -20,6 +20,9 @@ Two frontmatter fields track a story independently:
   new section. Keep the story's number and `release` field as-is; numbers
   are never reused and `release` still records what it was targeted for.
   Reviving a cancelled story means setting `status` back to `draft`.
+  `done` means fully verified: a story whose manual Test Plan steps are
+  still pending stays `in-progress`, even when its code is complete and
+  committed.
 - `release` (e.g. `v3`) tracks which release the story is planned for. It
   can be set at any time, including while a story is still `draft` — that's
   the normal way to assign a batch of not-yet-fully-defined stories to an
@@ -30,6 +33,8 @@ A story is "staged" once both are true: `release` is set and `status` is
 `/implement-story` looks for. This lets you assign stories to a release
 early and keep refining them individually until each one is ready,
 without implementation ever starting on an underspecified story.
+`/implement-story` also continues a story that is already `in-progress`,
+e.g. to fix findings from its manual verification (see below).
 `cancelled` stories are terminal: both `/draft-story` and `/implement-story`
 should refuse to act on one unless the user explicitly revives it first.
 
@@ -63,9 +68,11 @@ needs no further guessing.
 Goal: implement a staged story (`status: ready` and `release` set) and
 prove it meets its own Test Plan.
 
-1. Refuse to proceed unless `release` is set AND `status` is `ready`. A
-   `draft` story with a `release` assigned is not yet implementable — it
-   still needs to be drafted to `ready` first.
+1. Refuse to proceed unless `release` is set AND `status` is `ready` or
+   `in-progress`. A `draft` story with a `release` assigned is not yet
+   implementable — it still needs to be drafted to `ready` first. For an
+   `in-progress` story, continue where it stands (e.g. pending manual
+   verification or open verification findings) rather than starting over.
 2. Confirm the branch this work will happen on was forked from the
    release branch named in the story's `release` field. Check the
    branch's fork point via its reflog (oldest entry, e.g. `branch:
@@ -83,15 +90,26 @@ prove it meets its own Test Plan.
 5. Run the project's checks (see CLAUDE.md Commands) and fix failures
    before proceeding.
 6. Walk through every Test Plan item and verify it against the actual
-   implementation; report anything that couldn't be verified.
+   implementation; report anything that couldn't be verified. Manual
+   steps (e.g. ones needing real API calls, real data, or days of use)
+   may be deferred, possibly to a session shared with other stories —
+   the story then stays `in-progress`, and its Implementation Notes say
+   which steps are still pending. The user may commit the code in the
+   meantime.
 7. Write the Implementation Notes section: what was actually built,
    especially where it deviates from the drafted Technical Decisions and
    why, plus any concrete results worth recording (e.g. a measured
    improvement). This is not optional — treat it as part of the
    deliverable, not an afterthought.
-8. Only set `status: done` once all Acceptance Criteria are met, the Test
-   Plan is verified, and Implementation Notes is filled in. Don't commit
-   the changes — leave that for the user to review and commit.
+8. Problems found during verification (automated or manual) are fixed
+   within the story being verified, not in a new story: record each under
+   a "Verification findings" heading in Implementation Notes — what was
+   wrong, the fix, and the test that now guards it. A new story is only
+   for something outside the story's scope or a new requirement.
+9. Only set `status: done` once all Acceptance Criteria are met, the whole
+   Test Plan — manual steps included — is verified, and Implementation
+   Notes is filled in. Don't commit the changes — leave that for the user
+   to review and commit.
 
 If a story is underspecified enough that a code-related decision isn't
 covered by Technical Decisions, stop and ask rather than guessing.
