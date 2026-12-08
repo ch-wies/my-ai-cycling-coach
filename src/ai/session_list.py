@@ -35,6 +35,9 @@ SUBMIT_SESSIONS_TOOL: ToolParam = {
                     "properties": {
                         "date": {
                             "type": "string",
+                            # Strict mode enforces "format" during decoding; the
+                            # description alone once let "2further" through.
+                            "format": "date",
                             "description": "ISO date YYYY-MM-DD",
                         },
                         "week": {

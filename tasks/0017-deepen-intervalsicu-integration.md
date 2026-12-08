@@ -245,6 +245,11 @@ Implemented as drafted, built on the probe results below. Every decision the sto
   - The acceptance criterion is narrowed to what this story owns: a failed sync keeps the last snapshot and shows a status message.
   - Manual step 6 is dropped.
   - Offline start is listed under Out of Scope. If it's wanted later, it is a story of its own (activity viewer start-up, plus logging of unhandled exceptions).
+- **An adapted session list was rejected for an invalid date** (manual session, Part 2, 2026-12-08). Adapt Plan succeeded: 2 turns, ~8,700 output tokens, and the adapted plan was saved. The following session-list call (10,528 input / 17,553 output tokens) returned session 5 with `date: "2further"`. `validate_sessions()` rejected the whole list, so nothing was uploaded and the calendar stayed unchanged, as designed. Cost of the attempt: about $0.33.
+  - Cause: the strict schema typed `date` only as a string, with "ISO date YYYY-MM-DD" in the description. Strict mode enforces the schema, not the description.
+  - Fix: `"format": "date"` on the `date` property in `SUBMIT_SESSIONS_TOOL` (`src/ai/session_list.py`). Strict tool use supports this string format, so decoding is constrained to valid dates. `validate_sessions()` keeps its date check as a backstop.
+  - Guard: `test_date_format_enforced_by_schema` (`tests/test_ai_session_list.py`).
+  - Real API check (2026-12-08, `python -m scripts.smoke_session_list`): HTTP 200, `stop_reason=tool_use`, 1,911 input / 3,274 output tokens (≈ $0.04). All 6 sessions parsed with valid dates.
 
 **Manual verification, Part 1** (2026-12-07; checks run and reported by the athlete):
 - Verified:
@@ -255,3 +260,5 @@ Implemented as drafted, built on the probe results below. Every decision the sto
   - the calendar sync at startup.
 - Step 6 was dropped (see Verification findings).
 - **Pending (Part 2, after some rides):** step 3 (completed/missed after a sync), step 4 (moved workout), step 5 (Adapt replaces only future unpaired app events), step 7 (chat adherence). Until then the story stays `in-progress`.
+
+**Part 2 status (2026-12-08):** steps 3/4 are open, after the first ride. Step 5 (Adapt) is postponed by the athlete's decision: Adapt will be reworked in a new v6 story (Adapt runs through the planning window with an AI review). The adaptation is then run once for both stories' checks. Step 7 (chat adherence) is open.

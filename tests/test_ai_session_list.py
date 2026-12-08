@@ -177,6 +177,13 @@ class TestRequestSessions:
         assert SESSIONS_MAX_TOKENS == 128000
         assert client.messages.stream_calls[0]["max_tokens"] == SESSIONS_MAX_TOKENS
 
+    def test_date_format_enforced_by_schema(self) -> None:
+        # Regression (story 0017 verification): a session came back with
+        # date "2further"; strict mode only enforces what the schema states.
+        schema: Any = SUBMIT_SESSIONS_TOOL["input_schema"]
+        item = schema["properties"]["sessions"]["items"]
+        assert item["properties"]["date"]["format"] == "date"
+
     def test_tool_not_forced_and_strict(self) -> None:
         # Sonnet 5.5 rejects a forced tool_choice (story 0019); the shared
         # fake enforces that, this pins the request shape on top.

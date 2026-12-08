@@ -200,3 +200,5 @@ Implemented as drafted. The deviations and the decisions the story left open are
   - about $0.29 for the session list;
   - a few cents of chat.
 - **Pending (Part 2):** the adaptation part of step 5 (run Adapt and check it sees the context). This needs a few days of riding, so the story stays `in-progress`.
+
+**Part 2 status (2026-12-08):** the adaptation check (step 5) waits for the new v6 story that runs Adapt through the planning window with an AI review. The athlete runs the adaptation once for both stories' checks.
