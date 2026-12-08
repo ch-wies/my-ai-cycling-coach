@@ -1,23 +1,26 @@
 """Tests for src/ai/plan_adaptor.py — pure helper functions plus adapt_plan() with a fake client."""
 
-import copy
+import datetime
 import json
-import logging
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
 
+from anthropic.types import ToolUseBlock
+
 from src.ai.plan_adaptor import (
-    _build_log_section,
+    ADAPT_MAX_TOKENS,
+    build_session_log,
     _build_user_prompt,
-    _splice_past_sessions,
     _extract_text,
     adapt_plan,
     adapt_sessions,
+    current_plan_text,
 )
 from src.data.intervals_api import IntervalsClient
 from src.goals import load_goals
+from tests.fake_anthropic import FakeClient, FakeMessages, FakeResponse
 
 
 class _FakeTextBlock:
@@ -34,62 +37,16 @@ class _FakeThinkingBlock:
         self.thinking = thinking
 
 
-class _FakeUsage:
-    def __init__(self, input_tokens: int = 100, output_tokens: int = 50) -> None:
-        self.input_tokens = input_tokens
-        self.output_tokens = output_tokens
-
-
-class _FakeResponse:
-    def __init__(
-        self, stop_reason: str, content: list, usage: _FakeUsage | None = None
-    ) -> None:
-        self.stop_reason = stop_reason
-        self.content = content
-        self.usage = usage or _FakeUsage()
-
-
-class _FakeStream:
-    def __init__(self, response: _FakeResponse) -> None:
-        self._response = response
-
-    def __enter__(self) -> "_FakeStream":
-        return self
-
-    def __exit__(self, *exc_info: object) -> None:
-        return None
-
-    def get_final_message(self) -> _FakeResponse:
-        return self._response
-
-
-class _FakeMessages:
-    def __init__(
-        self,
-        response: _FakeResponse | None = None,
-        responses: list[_FakeResponse] | None = None,
-    ) -> None:
-        self._response = response
-        self._responses = list(responses) if responses is not None else None
-        self.stream_calls: list[dict] = []
-
-    def stream(self, **kwargs: object) -> _FakeStream:
-        # Deep-copy so later in-place mutation of `messages` (moving the cache
-        # breakpoint forward) doesn't retroactively change what earlier calls
-        # appear to have been made with.
-        self.stream_calls.append(copy.deepcopy(kwargs))
-        resp = self._responses.pop(0) if self._responses is not None else self._response
-        assert resp is not None
-        return _FakeStream(resp)
-
-
-class _FakeClient:
-    def __init__(
-        self,
-        response: _FakeResponse | None = None,
-        responses: list[_FakeResponse] | None = None,
-    ) -> None:
-        self.messages = _FakeMessages(response=response, responses=responses)
+@pytest.fixture(autouse=True)
+def _isolate_plans(tmp_path: Path) -> object:
+    # adapt_sessions() reads the original plan for its start date and
+    # current_plan_text() prefers the adapted plan; never touch the real
+    # ~/.my-ai-cycling-coach copies. Tests that need one patch it again.
+    with (
+        patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", tmp_path / "no_plan.md"),
+        patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "no_adapted.md"),
+    ):
+        yield
 
 
 @pytest.fixture
@@ -115,58 +72,61 @@ class TestExtractText:
         assert _extract_text(blocks) == "Just one"
 
 
-class TestBuildLogSection:
-    def test_returns_empty_string_when_file_missing(self, tmp_path: Path) -> None:
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"):
-            assert _build_log_section() == ""
+_TODAY = datetime.date(2026, 12, 6)
 
-    def test_returns_empty_string_when_file_malformed(self, tmp_path: Path) -> None:
-        log_file = tmp_path / "log.json"
-        log_file.write_text("not valid json{")
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            assert _build_log_section() == ""
 
-    def test_returns_empty_string_when_log_empty(self, tmp_path: Path) -> None:
-        log_file = tmp_path / "log.json"
-        log_file.write_text(json.dumps({}))
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            assert _build_log_section() == ""
+def _write_snapshot(path: Path, sessions: list[dict]) -> Path:
+    path.write_text(
+        json.dumps({"synced_at": "2026-12-06T08:00:00", "sessions": sessions})
+    )
+    return path
 
-    def test_completed_session_formatted_correctly(self, tmp_path: Path) -> None:
-        log = {"2025-04-01": {"completed_date": "2025-04-01", "comment": ""}}
-        log_file = tmp_path / "log.json"
-        log_file.write_text(json.dumps(log))
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            result = _build_log_section()
-        assert "2025-04-01" in result
-        assert "completed 2025-04-01" in result
 
-    def test_incomplete_session_formatted_correctly(self, tmp_path: Path) -> None:
-        log = {"2025-04-02": {"completed_date": "", "comment": ""}}
-        log_file = tmp_path / "log.json"
-        log_file.write_text(json.dumps(log))
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            result = _build_log_section()
-        assert "not yet marked complete" in result
+class TestBuildSessionLog:
+    def test_returns_empty_string_when_snapshot_missing(self, tmp_path: Path) -> None:
+        with patch(
+            "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+        ):
+            assert build_session_log(_TODAY) == ""
 
-    def test_comment_appended_when_present(self, tmp_path: Path) -> None:
-        log = {"2025-04-01": {"completed_date": "2025-04-01", "comment": "felt strong"}}
-        log_file = tmp_path / "log.json"
-        log_file.write_text(json.dumps(log))
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            result = _build_log_section()
-        assert "felt strong" in result
+    def test_returns_empty_string_when_snapshot_malformed(self, tmp_path: Path) -> None:
+        snapshot = tmp_path / "snap.json"
+        snapshot.write_text("not valid json{")
+        with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
+            assert build_session_log(_TODAY) == ""
 
-    def test_entries_sorted_by_date(self, tmp_path: Path) -> None:
-        log = {
-            "2025-04-03": {"completed_date": "2025-04-03", "comment": ""},
-            "2025-04-01": {"completed_date": "2025-04-01", "comment": ""},
-        }
-        log_file = tmp_path / "log.json"
-        log_file.write_text(json.dumps(log))
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", log_file):
-            result = _build_log_section()
-        assert result.index("2025-04-01") < result.index("2025-04-03")
+    def test_statuses_and_paired_activity(self, tmp_path: Path) -> None:
+        snapshot = _write_snapshot(
+            tmp_path / "snap.json",
+            [
+                {
+                    "date": "2026-12-01",
+                    "name": "Threshold",
+                    "activity_id": "i1",
+                    "activity_date": "2026-12-02",
+                },
+                {"date": "2026-12-03", "name": "Endurance", "activity_id": None},
+                {"date": "2026-12-06", "name": "Recovery", "activity_id": None},
+                {"date": "2026-12-09", "name": "Future", "activity_id": None},
+            ],
+        )
+        with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
+            result = build_session_log(_TODAY)
+        assert "synced 2026-12-06T08:00:00" in result
+        assert (
+            "2026-12-01 Threshold: completed — paired activity i1 on 2026-12-02"
+            in result
+        )
+        assert "2026-12-03 Endurance: missed" in result
+        assert "2026-12-06 Recovery: today" in result
+        assert "Future" not in result
+
+    def test_only_future_sessions_gives_empty_section(self, tmp_path: Path) -> None:
+        snapshot = _write_snapshot(
+            tmp_path / "snap.json", [{"date": "2026-12-09", "name": "Future"}]
+        )
+        with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
+            assert build_session_log(_TODAY) == ""
 
 
 class TestBuildUserPrompt:
@@ -182,24 +142,28 @@ class TestBuildUserPrompt:
         goals_file.write_text(json.dumps({"current_ftp_watts": 343}))
         with (
             patch("src.goals.GOALS_PATH", goals_file),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
         ):
             goals = load_goals()
             prompt = _build_user_prompt(
-                original_plan=self._ORIGINAL_PLAN_WITH_STALE_FTP,
+                plan_text=self._ORIGINAL_PLAN_WITH_STALE_FTP,
                 today="2026-08-15",
                 goals=goals,
             )
         assert "325 W" in prompt  # historical value from the original plan retained
         assert "343 W" in prompt  # live value reaches the model text
-        assert "Current athlete profile (live)" in prompt
+        assert "Current planning context (live)" in prompt
 
     def test_authoritative_wording_present_when_profile_included(
         self, tmp_path: Path
     ) -> None:
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"):
+        with patch(
+            "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+        ):
             prompt = _build_user_prompt(
-                original_plan="plan text",
+                plan_text="plan text",
                 today="2026-08-15",
                 goals={"main_goal": "Race"},
             )
@@ -208,22 +172,81 @@ class TestBuildUserPrompt:
     def test_empty_goals_omit_profile_section(self, tmp_path: Path) -> None:
         # The section itself (the rendered table) is omitted; the surrounding
         # conditional instruction ("if a section appears above...") still stands
-        # since it's static prompt text, not part of format_goals_table's output.
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"):
+        # since it's static prompt text, not part of render_planning_context's output.
+        with patch(
+            "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+        ):
             prompt = _build_user_prompt(
-                original_plan="plan text", today="2026-08-15", goals={}
+                plan_text="plan text", today="2026-08-15", goals={}
             )
-        assert "## Current athlete profile (live)" not in prompt
+        assert "## Current planning context (live)" not in prompt
 
     def test_today_and_original_plan_included(self, tmp_path: Path) -> None:
-        with patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"):
+        with patch(
+            "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+        ):
             prompt = _build_user_prompt(
-                original_plan="my special plan text",
+                plan_text="my special plan text",
                 today="2026-08-15",
                 goals={},
             )
         assert "2026-08-15" in prompt
         assert "my special plan text" in prompt
+
+
+_WINDOW_GOALS = {
+    "current_ftp_watts": 343,
+    "availability": {"tue": {"rest": False, "max_minutes": 90, "location": "indoor"}},
+    "events": [
+        {"name": "Brevet 600", "date": "2027-03-07", "priority": "A", "target": True}
+    ],
+    "history_summary": {"text": "Easy base weeks.", "created_on": "2026-12-01"},
+    "clarifications": [{"question": "Trainer?", "rationale": "r", "answer": "Yes"}],
+}
+
+
+class TestBuildUserPromptPlanningContext:
+    def test_window_fields_reach_prompt(self, tmp_path: Path) -> None:
+        with patch(
+            "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+        ):
+            prompt = _build_user_prompt(
+                plan_text="plan text", today="2026-12-06", goals=_WINDOW_GOALS
+            )
+        assert "| Tuesday | max 90 min |" in prompt
+        assert "Brevet 600 (plan target)" in prompt
+        assert "Easy base weeks." in prompt
+        assert "**A:** Yes" in prompt
+
+
+class TestAdaptSessionsPlanStart:
+    def test_sessions_prompt_anchored_to_original_generation_date(
+        self, tmp_path: Path
+    ) -> None:
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text(json.dumps(_WINDOW_GOALS))
+        plan_original = tmp_path / "plan_original.md"
+        plan_original.write_text(
+            "## Plan parameters\n\nGenerated on 2026-11-29.\n\nbody"
+        )
+        client = FakeClient(
+            response=_submit_sessions_response([_session("2999-01-01")])
+        )
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", plan_original),
+            patch(
+                "src.ai.plan_adaptor.SESSIONS_CURRENT_PATH", tmp_path / "current.json"
+            ),
+            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
+            patch("src.goals.GOALS_PATH", goals_path),
+            patch("src.ai.session_list.get_client", return_value=client),
+        ):
+            adapt_sessions("adapted plan text")
+        call = client.messages.stream_calls[0]
+        prompt = call["messages"][0]["content"]
+        assert "Plan start date: 2026-11-30" in prompt
+        assert "Plan target date: 2027-03-07" in prompt
+        assert "tool_choice" not in call
 
 
 class TestAdaptPlanWritesAdaptedFile:
@@ -232,17 +255,42 @@ class TestAdaptPlanWritesAdaptedFile:
         original.write_text("Original plan text")
         adapted_path = tmp_path / "plan_adapted.md"
 
-        response = _FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
+        response = FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
             patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
             patch("src.goals.GOALS_PATH", goals_path),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             result = adapt_plan(Mock())
         return result, adapted_path
+
+    def test_output_cap(self, tmp_path: Path) -> None:
+        # Regression (story 0018 verification): thinking counts toward the cap.
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text("{}")
+        original = tmp_path / "plan_original.md"
+        original.write_text("Original plan")
+        client = FakeClient(
+            FakeResponse("end_turn", [_FakeTextBlock("Adapted plan body")])
+        )
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "adapted.md"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
+            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
+            patch("src.goals.GOALS_PATH", goals_path),
+            patch("src.ai.plan_adaptor.get_client", return_value=client),
+        ):
+            adapt_plan(Mock())
+        assert ADAPT_MAX_TOKENS == 64000
+        assert client.messages.stream_calls[0]["max_tokens"] == ADAPT_MAX_TOKENS
 
     def test_prepends_header_when_goals_present(self, tmp_path: Path) -> None:
         goals_path = tmp_path / "goals.json"
@@ -266,13 +314,15 @@ class TestAdaptPlanTruncatedResponse:
         original = tmp_path / "plan_original.md"
         original.write_text("# Original Plan")
         adapted_path = tmp_path / "plan_adapted.md"
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError):
                 adapt_plan(activity_client)
@@ -283,15 +333,17 @@ class TestAdaptPlanTruncatedResponse:
     ) -> None:
         original = tmp_path / "plan_original.md"
         original.write_text("# Original Plan")
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch(
                 "src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "plan_adapted.md"
             ),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError, match="max_tokens") as exc_info:
                 adapt_plan(activity_client)
@@ -304,13 +356,15 @@ class TestAdaptPlanTruncatedResponse:
         original.write_text("# Original Plan")
         adapted_path = tmp_path / "plan_adapted.md"
         adapted_path.write_text("PREVIOUS ADAPTED PLAN")
-        response = _FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
+        response = FakeResponse("max_tokens", [_FakeTextBlock("partial plan")])
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted_path),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch("src.ai.plan_adaptor.get_client", return_value=_FakeClient(response)),
+            patch("src.ai.plan_adaptor.get_client", return_value=FakeClient(response)),
         ):
             with pytest.raises(RuntimeError):
                 adapt_plan(activity_client)
@@ -325,252 +379,104 @@ class _FakeToolUseBlock:
         self.input: dict = {}
 
 
-_SESSIONS_HEADER = (
-    "date,week,phase,type,duration_min,intensity,target_power_pct_ftp,"
-    "warmup,main_set,cooldown,description"
-)
+def _submit_sessions_response(
+    sessions: list[dict], stop_reason: str = "tool_use"
+) -> FakeResponse:
+    return FakeResponse(
+        stop_reason,
+        [
+            ToolUseBlock(
+                id="tu_sessions",
+                name="submit_sessions",
+                input={"sessions": sessions},
+                type="tool_use",
+            )
+        ],
+    )
 
 
-def _session_row(date: str, type_: str) -> str:
-    return f"{date},1,Base,{type_},60,Zone 2,56-75%,warmup,main set,cooldown,desc"
-
-
-class TestSplicePastSessions:
-    def test_keeps_original_past_row_ignores_generated_rewrite(
-        self, tmp_path: Path
-    ) -> None:
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
-        )
-        generated = "\n".join(
-            [
-                _SESSIONS_HEADER,
-                _session_row("2000-01-01", "Model Rewrote Past"),
-                _session_row("2999-01-01", "Model Future"),
-            ]
-        )
-        with patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path):
-            result, dropped = _splice_past_sessions(generated)
-        assert "Original Past" in result
-        assert "Model Rewrote Past" not in result
-        assert "Model Future" in result
-        assert dropped == 0
-
-    def test_drops_row_with_extra_trailing_columns(self, tmp_path: Path) -> None:
-        # Regression: an unescaped comma in a free-text field (e.g.
-        # description) gives DictReader a row with more values than
-        # headers; the overflow used to land under a `None` key that
-        # crashed DictWriter with "dict contains fields not in fieldnames".
-        # Now the malformed row is dropped rather than written at all.
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
-        )
-        malformed_future_row = (
-            _session_row("2999-01-01", "Generated Future") + ",unexpected,overflow"
-        )
-        generated = "\n".join([_SESSIONS_HEADER, malformed_future_row])
-        with patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path):
-            result, dropped = _splice_past_sessions(generated)
-        assert "Original Past" in result
-        assert "Generated Future" not in result
-        assert dropped == 1
-
-    def test_logs_raw_response_when_rows_dropped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        # The raw model response isn't persisted anywhere else, so the
-        # dropped-row warning must carry the exact original text — this is
-        # the only place it can be recovered from for diagnosis.
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
-        )
-        malformed_future_row = (
-            _session_row("2999-01-01", "Generated Future") + ",unexpected,overflow"
-        )
-        generated = "\n".join([_SESSIONS_HEADER, malformed_future_row])
-        with patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path):
-            with caplog.at_level(logging.WARNING):
-                _splice_past_sessions(generated)
-        assert "dropped 1 malformed row" in caplog.text
-        assert malformed_future_row in caplog.text
-
-    def test_drops_row_with_comma_shifted_fields_instead_of_corrupting(
-        self, tmp_path: Path
-    ) -> None:
-        # An unescaped comma *before* the last column shifts every field
-        # after it (e.g. real cooldown/description text ends up in the
-        # overflow while cooldown/description hold the wrong values). Such
-        # a row must be dropped, not written with misassigned data.
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
-        )
-        shifted_row = (
-            "2999-01-01,1,Base,Threshold,60,Zone 4,91-105%,warmup,"
-            "3x10 min, hard, main set,10 min cooldown,desc text"
-        )
-        generated = "\n".join([_SESSIONS_HEADER, shifted_row])
-        with patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path):
-            result, dropped = _splice_past_sessions(generated)
-        assert "Original Past" in result
-        assert " hard" not in result  # would appear in a misassigned cooldown
-        assert dropped == 1
-
-    def test_falls_back_to_generated_when_no_original(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        generated = "\n".join(
-            [_SESSIONS_HEADER, _session_row("2999-01-01", "Only Future")]
-        )
-        with patch(
-            "src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", tmp_path / "missing.csv"
-        ):
-            with caplog.at_level(logging.WARNING):
-                result, dropped = _splice_past_sessions(generated)
-        assert result == generated
-        assert dropped == 0
-        assert "no usable original" in caplog.text
-
-    def test_returns_generated_unchanged_when_unparseable(self, tmp_path: Path) -> None:
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
-        )
-        with patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path):
-            result, dropped = _splice_past_sessions("")
-        assert result == ""
-        assert dropped == 0
+def _session(date: str, name: str = "Endurance") -> dict:
+    return {
+        "date": date,
+        "week": 1,
+        "phase": "Base",
+        "name": name,
+        "duration_min": 60,
+        "purpose": "Aerobic base.",
+        "workout": "Main Set\n- 60m 65%",
+        "setting": "indoor",
+        "alternative": "Outdoors: steady flat road, about 10 min longer.",
+    }
 
 
 class TestAdaptSessions:
-    def test_writes_spliced_csv_to_adapted_path(self, tmp_path: Path) -> None:
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
+    def _run(self, tmp_path: Path, response: FakeResponse) -> tuple[list[dict], Path]:
+        current_path = tmp_path / "sessions_current.json"
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text(
+            json.dumps(
+                {"events": [{"name": "Far", "date": "2099-01-01", "target": True}]}
+            )
         )
-        adapted_path = tmp_path / "sessions_adapted.csv"
-        generated_csv = "\n".join(
-            [_SESSIONS_HEADER, _session_row("2999-01-01", "Generated Future")]
-        )
-        response = _FakeResponse("end_turn", [_FakeTextBlock(generated_csv)])
         with (
-            patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path),
-            patch("src.ai.plan_adaptor.SESSIONS_ADAPTED_PATH", adapted_path),
+            patch("src.ai.plan_adaptor.SESSIONS_CURRENT_PATH", current_path),
             patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
-            patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
+            patch("src.goals.GOALS_PATH", goals_path),
             patch(
-                "src.ai.plan_adaptor.get_client",
-                return_value=_FakeClient(response=response),
+                "src.ai.session_list.get_client",
+                return_value=FakeClient(response=response),
             ),
         ):
-            result, dropped = adapt_sessions("adapted plan text")
-        assert "Original Past" in result
-        assert "Generated Future" in result
-        assert adapted_path.read_text() == result
-        assert dropped == 0
+            result = adapt_sessions("adapted plan text")
+        return result, current_path
 
-    def test_reports_dropped_row_count(self, tmp_path: Path) -> None:
-        original_path = tmp_path / "sessions_original.csv"
-        original_path.write_text(
-            "\n".join([_SESSIONS_HEADER, _session_row("2000-01-01", "Original Past")])
+    def test_keeps_only_sessions_from_tomorrow_and_marks_upload_pending(
+        self, tmp_path: Path
+    ) -> None:
+        today = datetime.date.today()
+        past = (today - datetime.timedelta(days=3)).isoformat()
+        future = (today + datetime.timedelta(days=2)).isoformat()
+        response = _submit_sessions_response(
+            [
+                _session(past, "Past"),
+                _session(today.isoformat(), "Today"),
+                _session(future, "Future"),
+            ]
         )
-        adapted_path = tmp_path / "sessions_adapted.csv"
-        malformed_row = (
-            _session_row("2999-01-01", "Generated Future") + ",unexpected,overflow"
-        )
-        generated_csv = "\n".join([_SESSIONS_HEADER, malformed_row])
-        response = _FakeResponse("end_turn", [_FakeTextBlock(generated_csv)])
-        with (
-            patch("src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", original_path),
-            patch("src.ai.plan_adaptor.SESSIONS_ADAPTED_PATH", adapted_path),
-            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
-            patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch(
-                "src.ai.plan_adaptor.get_client",
-                return_value=_FakeClient(response=response),
-            ),
-        ):
-            result, dropped = adapt_sessions("adapted plan text")
-        assert "Original Past" in result
-        assert "Generated Future" not in result
-        assert dropped == 1
-
-    def test_survives_leading_thinking_block(self, tmp_path: Path) -> None:
-        # Regression: a leading ThinkingBlock ahead of the CSV text block
-        # previously crashed adapt_sessions() with an AttributeError,
-        # silently leaving SESSIONS_ADAPTED_PATH unwritten.
-        adapted_path = tmp_path / "sessions_adapted.csv"
-        generated_csv = "\n".join(
-            [_SESSIONS_HEADER, _session_row("2999-01-01", "Generated Future")]
-        )
-        response = _FakeResponse(
-            "end_turn", [_FakeThinkingBlock(), _FakeTextBlock(generated_csv)]
-        )
-        with (
-            patch(
-                "src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", tmp_path / "missing.csv"
-            ),
-            patch("src.ai.plan_adaptor.SESSIONS_ADAPTED_PATH", adapted_path),
-            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
-            patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch(
-                "src.ai.plan_adaptor.get_client",
-                return_value=_FakeClient(response=response),
-            ),
-        ):
-            result, dropped = adapt_sessions("adapted plan text")
-        assert "Generated Future" in result
-        assert adapted_path.read_text() == result
-        assert dropped == 0
+        result, current_path = self._run(tmp_path, response)
+        # Plans start the day after planning: today's session is history too.
+        assert [s["name"] for s in result] == ["Future"]
+        stored = json.loads(current_path.read_text())
+        assert stored["uploaded"] is False
+        assert [s["name"] for s in stored["sessions"]] == ["Future"]
 
     def test_raises_when_response_truncated(self, tmp_path: Path) -> None:
-        # Regression: a real run hit max_tokens partway through a multi-week
-        # session list — the response wasn't just missing a row, it was
-        # missing entire weeks that were never generated at all. Without a
-        # stop_reason check, that silently shipped as a "1 row dropped"
-        # warning instead of the loud failure this actually is.
-        partial_csv = "\n".join(
-            [_SESSIONS_HEADER, _session_row("2026-08-18", "Sweet Spot Intervals")]
-        )
-        response = _FakeResponse("max_tokens", [_FakeTextBlock(partial_csv)])
-        with (
-            patch(
-                "src.ai.plan_adaptor.SESSIONS_ORIGINAL_PATH", tmp_path / "missing.csv"
-            ),
-            patch(
-                "src.ai.plan_adaptor.SESSIONS_ADAPTED_PATH", tmp_path / "adapted.csv"
-            ),
-            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
-            patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
-            patch(
-                "src.ai.plan_adaptor.get_client",
-                return_value=_FakeClient(response=response),
-            ),
-        ):
-            with pytest.raises(RuntimeError, match="max_tokens"):
-                adapt_sessions("adapted plan text")
-        assert not (tmp_path / "adapted.csv").exists()
+        # Regression (story 0010): a real run hit max_tokens partway through a
+        # multi-week session list; that must fail loudly, not ship a partial list.
+        response = _submit_sessions_response([_session("2999-01-01")], "max_tokens")
+        with pytest.raises(RuntimeError, match="max_tokens"):
+            self._run(tmp_path, response)
+        assert not (tmp_path / "sessions_current.json").exists()
 
 
 class TestAdaptPlanCaching:
-    def _run_two_turns(self, tmp_path: Path) -> _FakeMessages:
+    def _run_two_turns(self, tmp_path: Path) -> FakeMessages:
         original = tmp_path / "plan_original.md"
         original.write_text("Original plan text")
-        tool_use_response = _FakeResponse("tool_use", [_FakeToolUseBlock()])
-        end_turn_response = _FakeResponse(
+        tool_use_response = FakeResponse("tool_use", [_FakeToolUseBlock()])
+        end_turn_response = FakeResponse(
             "end_turn", [_FakeTextBlock("Adapted plan body")]
         )
-        client = _FakeClient(responses=[tool_use_response, end_turn_response])
+        client = FakeClient(responses=[tool_use_response, end_turn_response])
         tool_result = [{"type": "tool_result", "tool_use_id": "tool1", "content": "ok"}]
         with (
             patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
             patch(
                 "src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "plan_adapted.md"
             ),
-            patch("src.ai.plan_adaptor.SESSIONS_LOG_PATH", tmp_path / "missing.json"),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
             patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
             patch("src.goals.GOALS_PATH", tmp_path / "missing.json"),
             patch("src.ai.plan_adaptor.get_client", return_value=client),
@@ -598,3 +504,56 @@ class TestAdaptPlanCaching:
         assert second_call_messages[-1]["content"][-1]["cache_control"] == {
             "type": "ephemeral"
         }
+
+
+class TestCurrentPlanText:
+    def test_prefers_adapted_plan(self, tmp_path: Path) -> None:
+        original, adapted = tmp_path / "o.md", tmp_path / "a.md"
+        original.write_text("original")
+        adapted.write_text("adapted")
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted),
+        ):
+            assert current_plan_text() == "adapted"
+
+    def test_falls_back_to_original(self, tmp_path: Path) -> None:
+        original = tmp_path / "o.md"
+        original.write_text("original")
+        with patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original):
+            assert current_plan_text() == "original"
+
+    def test_raises_without_any_plan(self) -> None:
+        with pytest.raises(FileNotFoundError):
+            current_plan_text()
+
+    def test_adapt_plan_sends_adapted_plan(self, tmp_path: Path) -> None:
+        original, adapted = tmp_path / "o.md", tmp_path / "a.md"
+        original.write_text("ORIGINAL PLAN TEXT")
+        adapted.write_text("ADAPTED PLAN TEXT")
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text("{}")
+        client = FakeClient(FakeResponse("end_turn", [_FakeTextBlock("New plan")]))
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
+            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
+            patch("src.goals.GOALS_PATH", goals_path),
+            patch("src.ai.plan_adaptor.get_client", return_value=client),
+        ):
+            adapt_plan(Mock())
+        text = client.messages.stream_calls[0]["messages"][0]["content"][0]["text"]
+        assert "ADAPTED PLAN TEXT" in text
+        assert "ORIGINAL PLAN TEXT" not in text
+
+
+class TestAdaptPromptRules:
+    def test_current_plan_wording_and_no_training_periods(self) -> None:
+        prompt = _build_user_prompt(plan_text="p", today="2026-12-08", goals={})
+        assert "Here is the current training plan" in prompt
+        assert "may already be an adaptation" in prompt
+        assert "periods without training" in prompt
+        assert "never schedule a" in prompt

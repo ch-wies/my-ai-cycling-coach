@@ -7,7 +7,7 @@ implemented so a live smoke test has a clear diff to compare against, and so
 the mapping doesn't silently drift once it *is* verified.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -83,6 +83,7 @@ class TestListActivities:
                 "average_watts": 210,
                 "average_heartrate": 145,
                 "trainer": False,
+                "paired_event_id": None,
             }
         ]
         _, kwargs = mock_get.call_args
@@ -121,6 +122,76 @@ class TestListActivities:
         with patch("requests.get", side_effect=requests.RequestException("boom")):
             with pytest.raises(IntervalsClientError, match="boom"):
                 mock_client.list_activities(datetime(2026, 1, 1))
+
+
+class TestCalendarEvents:
+    def _response(self, status: int = 200, payload: object = None) -> Mock:
+        response = Mock(status_code=status, text="err body")
+        response.content = b"x" if payload is not None else b""
+        response.json.return_value = payload
+        return response
+
+    def test_list_events_request_shape(self, mock_client: IntervalsClient) -> None:
+        events = [{"id": 1, "external_id": "aicoach-2026-12-08-1"}]
+        with patch(
+            "requests.request", return_value=self._response(payload=events)
+        ) as req:
+            result = mock_client.list_events(date(2026, 12, 1), date(2027, 1, 31))
+        assert result == events
+        args, kwargs = req.call_args
+        assert args == ("GET", "https://intervals.icu/api/v1/athlete/i12345/events")
+        assert kwargs["params"] == {"oldest": "2026-12-01", "newest": "2027-01-31"}
+        assert kwargs["auth"] == ("API_KEY", "testkey")
+
+    def test_upsert_events_request_shape(self, mock_client: IntervalsClient) -> None:
+        events = [{"external_id": "aicoach-2026-12-08-1", "name": "Endurance"}]
+        with patch(
+            "requests.request", return_value=self._response(payload=events)
+        ) as req:
+            mock_client.upsert_events(events)
+        args, kwargs = req.call_args
+        assert args == (
+            "POST",
+            "https://intervals.icu/api/v1/athlete/i12345/events/bulk",
+        )
+        assert kwargs["params"] == {"upsert": "true"}
+        assert kwargs["json"] == events
+
+    def test_delete_events_by_external_id(self, mock_client: IntervalsClient) -> None:
+        with patch(
+            "requests.request",
+            return_value=self._response(payload={"eventsDeleted": 2}),
+        ) as req:
+            mock_client.delete_events(["aicoach-a", "aicoach-b"])
+        args, kwargs = req.call_args
+        assert args == (
+            "PUT",
+            "https://intervals.icu/api/v1/athlete/i12345/events/bulk-delete",
+        )
+        assert kwargs["json"] == [
+            {"external_id": "aicoach-a"},
+            {"external_id": "aicoach-b"},
+        ]
+
+    def test_empty_upsert_and_delete_make_no_request(
+        self, mock_client: IntervalsClient
+    ) -> None:
+        with patch("requests.request") as req:
+            assert mock_client.upsert_events([]) == []
+            mock_client.delete_events([])
+        req.assert_not_called()
+
+    def test_http_error_raises(self, mock_client: IntervalsClient) -> None:
+        with patch("requests.request", return_value=self._response(status=401)):
+            with pytest.raises(IntervalsClientError, match="401"):
+                mock_client.upsert_events([{"external_id": "aicoach-a"}])
+
+    def test_network_error_raises(self, mock_client: IntervalsClient) -> None:
+        import requests
+
+        with patch("requests.request", side_effect=requests.RequestException("down")):
+            with pytest.raises(IntervalsClientError, match="down"):
+                mock_client.list_events(date(2026, 12, 1), date(2026, 12, 31))
 
 
 class TestDownloadActivity:

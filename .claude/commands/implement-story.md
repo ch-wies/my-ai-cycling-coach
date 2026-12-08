@@ -1,5 +1,5 @@
 ---
-description: Implement a ready/staged story, then verify it against its Test Plan
+description: Implement a staged story (or continue an in-progress one), then verify it against its Test Plan
 argument-hint: [story-id]
 ---
 

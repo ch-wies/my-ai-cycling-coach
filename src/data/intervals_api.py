@@ -20,7 +20,7 @@ for exactly this kind of live verification.
 """
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -91,7 +91,68 @@ class IntervalsClient:
             "average_watts": raw.get("average_watts") or raw.get("icu_average_watts"),
             "average_heartrate": raw.get("average_heartrate"),
             "trainer": bool(raw.get("trainer")),
+            "paired_event_id": raw.get("paired_event_id"),
         }
+
+    # ------------------------------------------------------------------ #
+    # Calendar events (planned workouts)                                   #
+    # ------------------------------------------------------------------ #
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        what: str,
+        params: Optional[Dict[str, Any]] = None,
+        payload: Any = None,
+    ) -> Any:
+        try:
+            response = requests.request(
+                method,
+                f"{self.BASE_URL}/athlete/{self.athlete_id}{path}",
+                auth=self.auth,
+                params=params,
+                json=payload,
+                timeout=30,
+            )
+        except requests.RequestException as e:
+            raise IntervalsClientError(f"Failed to {what}: {e}") from e
+        if not 200 <= response.status_code < 300:
+            raise IntervalsClientError(
+                f"Failed to {what}: {response.status_code} {response.text}"
+            )
+        return response.json() if response.content else None
+
+    def list_events(self, oldest: date, newest: date) -> List[Dict[str, Any]]:
+        # Each event carries `external_id` and `paired_activity_id`
+        # (verified with scripts/probe_intervals_events.py).
+        return self._request(
+            "GET",
+            "/events",
+            "load intervals.icu calendar events",
+            params={"oldest": oldest.isoformat(), "newest": newest.isoformat()},
+        )
+
+    def upsert_events(self, events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if not events:
+            return []
+        return self._request(
+            "POST",
+            "/events/bulk",
+            "upload workouts to intervals.icu",
+            params={"upsert": "true"},
+            payload=events,
+        )
+
+    def delete_events(self, external_ids: List[str]) -> None:
+        if not external_ids:
+            return
+        self._request(
+            "PUT",
+            "/events/bulk-delete",
+            "delete workouts from intervals.icu",
+            payload=[{"external_id": ext_id} for ext_id in external_ids],
+        )
 
     def download_activity(self, activity_id: str) -> Activity:
         metadata = self._get_activity_detail(activity_id)
