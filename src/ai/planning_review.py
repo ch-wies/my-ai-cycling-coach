@@ -83,19 +83,47 @@ the FTP test date is handled separately.
 4. Submit both with the {tool} tool. Do not write a plan."""
 
 
+_ADAPT_SECTION = """\
+
+## Current training plan (in progress)
+
+{plan_text}
+
+## Session log
+
+{session_log}
+
+This plan is already running and is about to be adapted. Focus your questions on what has \
+changed (schedule, holidays, travel, illness, motivation) and on why planned sessions were \
+missed — not on things the plan or the context above already answer."""
+
+
+@dataclass
+class AdaptContext:
+    plan_text: str
+    session_log: str
+
+
 @dataclass
 class PlanningReview:
     history_summary: str
     questions: list[dict] = field(default_factory=list)
 
 
-def _build_user_prompt(goals: dict, today: datetime.date) -> str:
+def _build_user_prompt(
+    goals: dict, today: datetime.date, adapt: AdaptContext | None = None
+) -> str:
     # A previous run's summary and answers are replaced by this run, so they
     # must not steer it.
     fresh = {
         k: v for k, v in goals.items() if k not in ("history_summary", "clarifications")
     }
     context = render_planning_context(fresh, "Athlete planning context", today)
+    if adapt is not None:
+        context = (context or "") + _ADAPT_SECTION.format(
+            plan_text=adapt.plan_text.strip(),
+            session_log=adapt.session_log.strip() or "(no sessions logged yet)",
+        )
     return _USER_PROMPT.format(
         today=today.isoformat(),
         context=context or "(No planning context entered yet.)",
@@ -129,7 +157,9 @@ def _parse_submission(tool_input: Any) -> PlanningReview:
 
 
 def run_planning_review(
-    goals: dict, activity_client: IntervalsClient
+    goals: dict,
+    activity_client: IntervalsClient,
+    adapt: AdaptContext | None = None,
 ) -> PlanningReview:
     client = get_client()
     today = datetime.date.today()
@@ -139,7 +169,7 @@ def run_planning_review(
             "content": [
                 {
                     "type": "text",
-                    "text": _build_user_prompt(goals, today),
+                    "text": _build_user_prompt(goals, today, adapt),
                     "cache_control": {"type": "ephemeral"},
                 }
             ],

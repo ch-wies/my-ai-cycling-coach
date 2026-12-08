@@ -153,7 +153,7 @@ class TrainingTab(QWidget):
         self.btn_plan.clicked.connect(self._on_plan)
         layout.addWidget(self.btn_plan)
 
-        self.btn_adapt = QPushButton("Adapt Plan from Activities")
+        self.btn_adapt = QPushButton("Adapt plan…")
         self.btn_adapt.clicked.connect(self._on_adapt)
         layout.addWidget(self.btn_adapt)
 
@@ -198,7 +198,7 @@ class TrainingTab(QWidget):
         self.adapted_plan_view = QTextEdit()
         self.adapted_plan_view.setReadOnly(True)
         self.adapted_plan_view.setPlaceholderText(
-            "No adapted plan yet. Click Adapt Plan from Activities after completing some workouts."
+            "No adapted plan yet. Click Adapt plan… after completing some workouts."
         )
         self.plan_tabs.addTab(self.adapted_plan_view, "Adapted")
 
@@ -273,7 +273,7 @@ class TrainingTab(QWidget):
         window.exec()
         self._load_goals()
         self.chat_session.reload_plans()
-        if window.generate_requested:
+        if window.run_requested:
             self._start_generation()
 
     def _start_generation(self) -> None:
@@ -316,6 +316,14 @@ class TrainingTab(QWidget):
             )
             return
 
+        window = PlanningWindow(self.activity_client, self, adapt_mode=True)
+        window.exec()
+        self._load_goals()
+        self.chat_session.reload_plans()
+        if window.run_requested:
+            self._start_adaptation()
+
+    def _start_adaptation(self) -> None:
         self._set_busy(
             True,
             "Syncing the calendar, querying recent activities and adapting the plan "

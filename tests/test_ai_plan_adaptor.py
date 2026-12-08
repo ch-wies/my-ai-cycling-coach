@@ -11,11 +11,12 @@ from anthropic.types import ToolUseBlock
 
 from src.ai.plan_adaptor import (
     ADAPT_MAX_TOKENS,
-    _build_log_section,
+    build_session_log,
     _build_user_prompt,
     _extract_text,
     adapt_plan,
     adapt_sessions,
+    current_plan_text,
 )
 from src.data.intervals_api import IntervalsClient
 from src.goals import load_goals
@@ -37,10 +38,14 @@ class _FakeThinkingBlock:
 
 
 @pytest.fixture(autouse=True)
-def _isolate_original_plan(tmp_path: Path) -> object:
-    # adapt_sessions() reads the original plan for its start date; never touch
-    # the real ~/.my-ai-cycling-coach copy. Tests that need one patch it again.
-    with patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", tmp_path / "no_plan.md"):
+def _isolate_plans(tmp_path: Path) -> object:
+    # adapt_sessions() reads the original plan for its start date and
+    # current_plan_text() prefers the adapted plan; never touch the real
+    # ~/.my-ai-cycling-coach copies. Tests that need one patch it again.
+    with (
+        patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", tmp_path / "no_plan.md"),
+        patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", tmp_path / "no_adapted.md"),
+    ):
         yield
 
 
@@ -77,18 +82,18 @@ def _write_snapshot(path: Path, sessions: list[dict]) -> Path:
     return path
 
 
-class TestBuildLogSection:
+class TestBuildSessionLog:
     def test_returns_empty_string_when_snapshot_missing(self, tmp_path: Path) -> None:
         with patch(
             "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
         ):
-            assert _build_log_section(_TODAY) == ""
+            assert build_session_log(_TODAY) == ""
 
     def test_returns_empty_string_when_snapshot_malformed(self, tmp_path: Path) -> None:
         snapshot = tmp_path / "snap.json"
         snapshot.write_text("not valid json{")
         with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
-            assert _build_log_section(_TODAY) == ""
+            assert build_session_log(_TODAY) == ""
 
     def test_statuses_and_paired_activity(self, tmp_path: Path) -> None:
         snapshot = _write_snapshot(
@@ -106,7 +111,7 @@ class TestBuildLogSection:
             ],
         )
         with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
-            result = _build_log_section(_TODAY)
+            result = build_session_log(_TODAY)
         assert "synced 2026-12-06T08:00:00" in result
         assert (
             "2026-12-01 Threshold: completed — paired activity i1 on 2026-12-02"
@@ -121,7 +126,7 @@ class TestBuildLogSection:
             tmp_path / "snap.json", [{"date": "2026-12-09", "name": "Future"}]
         )
         with patch("src.data.calendar.CALENDAR_SNAPSHOT_PATH", snapshot):
-            assert _build_log_section(_TODAY) == ""
+            assert build_session_log(_TODAY) == ""
 
 
 class TestBuildUserPrompt:
@@ -143,7 +148,7 @@ class TestBuildUserPrompt:
         ):
             goals = load_goals()
             prompt = _build_user_prompt(
-                original_plan=self._ORIGINAL_PLAN_WITH_STALE_FTP,
+                plan_text=self._ORIGINAL_PLAN_WITH_STALE_FTP,
                 today="2026-08-15",
                 goals=goals,
             )
@@ -158,7 +163,7 @@ class TestBuildUserPrompt:
             "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
         ):
             prompt = _build_user_prompt(
-                original_plan="plan text",
+                plan_text="plan text",
                 today="2026-08-15",
                 goals={"main_goal": "Race"},
             )
@@ -172,7 +177,7 @@ class TestBuildUserPrompt:
             "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
         ):
             prompt = _build_user_prompt(
-                original_plan="plan text", today="2026-08-15", goals={}
+                plan_text="plan text", today="2026-08-15", goals={}
             )
         assert "## Current planning context (live)" not in prompt
 
@@ -181,7 +186,7 @@ class TestBuildUserPrompt:
             "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
         ):
             prompt = _build_user_prompt(
-                original_plan="my special plan text",
+                plan_text="my special plan text",
                 today="2026-08-15",
                 goals={},
             )
@@ -206,7 +211,7 @@ class TestBuildUserPromptPlanningContext:
             "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
         ):
             prompt = _build_user_prompt(
-                original_plan="plan text", today="2026-12-06", goals=_WINDOW_GOALS
+                plan_text="plan text", today="2026-12-06", goals=_WINDOW_GOALS
             )
         assert "| Tuesday | max 90 min |" in prompt
         assert "Brevet 600 (plan target)" in prompt
@@ -499,3 +504,56 @@ class TestAdaptPlanCaching:
         assert second_call_messages[-1]["content"][-1]["cache_control"] == {
             "type": "ephemeral"
         }
+
+
+class TestCurrentPlanText:
+    def test_prefers_adapted_plan(self, tmp_path: Path) -> None:
+        original, adapted = tmp_path / "o.md", tmp_path / "a.md"
+        original.write_text("original")
+        adapted.write_text("adapted")
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted),
+        ):
+            assert current_plan_text() == "adapted"
+
+    def test_falls_back_to_original(self, tmp_path: Path) -> None:
+        original = tmp_path / "o.md"
+        original.write_text("original")
+        with patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original):
+            assert current_plan_text() == "original"
+
+    def test_raises_without_any_plan(self) -> None:
+        with pytest.raises(FileNotFoundError):
+            current_plan_text()
+
+    def test_adapt_plan_sends_adapted_plan(self, tmp_path: Path) -> None:
+        original, adapted = tmp_path / "o.md", tmp_path / "a.md"
+        original.write_text("ORIGINAL PLAN TEXT")
+        adapted.write_text("ADAPTED PLAN TEXT")
+        goals_path = tmp_path / "goals.json"
+        goals_path.write_text("{}")
+        client = FakeClient(FakeResponse("end_turn", [_FakeTextBlock("New plan")]))
+        with (
+            patch("src.ai.plan_adaptor.PLAN_ORIGINAL_PATH", original),
+            patch("src.ai.plan_adaptor.PLAN_ADAPTED_PATH", adapted),
+            patch(
+                "src.data.calendar.CALENDAR_SNAPSHOT_PATH", tmp_path / "missing.json"
+            ),
+            patch("src.ai.plan_adaptor.APP_DIR", tmp_path),
+            patch("src.goals.GOALS_PATH", goals_path),
+            patch("src.ai.plan_adaptor.get_client", return_value=client),
+        ):
+            adapt_plan(Mock())
+        text = client.messages.stream_calls[0]["messages"][0]["content"][0]["text"]
+        assert "ADAPTED PLAN TEXT" in text
+        assert "ORIGINAL PLAN TEXT" not in text
+
+
+class TestAdaptPromptRules:
+    def test_current_plan_wording_and_no_training_periods(self) -> None:
+        prompt = _build_user_prompt(plan_text="p", today="2026-12-08", goals={})
+        assert "Here is the current training plan" in prompt
+        assert "may already be an adaptation" in prompt
+        assert "periods without training" in prompt
+        assert "never schedule a" in prompt

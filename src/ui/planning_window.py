@@ -1,4 +1,4 @@
-"""Modal planning window — guides the user through the planning context, runs the AI review, and triggers plan generation"""
+"""Modal planning window — guides the user through the planning context, runs the AI review, and triggers plan generation or adaptation"""
 
 import copy
 import datetime
@@ -59,6 +59,7 @@ STEP_TITLES = [
     "AI review",
     "Review & generate",
 ]
+_FINAL_TITLE_ADAPT = "Review & adapt"
 _REVIEW_STEP = 4
 _FINAL_STEP = 5
 
@@ -77,16 +78,26 @@ def _hint(text: str) -> QLabel:
 
 
 class PlanningWindow(QDialog):
-    def __init__(self, activity_client: IntervalsClient, parent: QWidget | None = None):
+    def __init__(
+        self,
+        activity_client: IntervalsClient,
+        parent: QWidget | None = None,
+        *,
+        adapt_mode: bool = False,
+    ):
         super().__init__(parent)
-        self.setWindowTitle("Training Planning")
+        self.adapt_mode = adapt_mode
+        self.setWindowTitle("Adapt Plan" if adapt_mode else "Training Planning")
+        self._step_titles = (
+            [*STEP_TITLES[:-1], _FINAL_TITLE_ADAPT] if adapt_mode else STEP_TITLES
+        )
         self.setModal(True)
         self.resize(820, 640)
 
         self.activity_client = activity_client
-        # A planning session works on a copy; only Save & close / Generate persist it.
+        # A planning session works on a copy; only Save & close / the run button persist it.
         self.goals: dict = copy.deepcopy(load_goals())
-        self.generate_requested = False
+        self.run_requested = False
         self._review_done = False
         self._review_worker: PlanningReviewWorker | None = None
         self._answer_edits: list[QLineEdit] = []
@@ -263,7 +274,8 @@ class PlanningWindow(QDialog):
         layout.addWidget(
             _hint(
                 "Anything else the coach should know: past achievements, injuries, "
-                "recent breaks, constraints, preferences."
+                "recent breaks, constraints, preferences — and periods without "
+                "training (holidays, travel) or changes to your schedule."
             )
         )
         self.input_background = QTextEdit()
@@ -306,9 +318,9 @@ class PlanningWindow(QDialog):
         layout.addWidget(QLabel("This is the planning context sent to the coach:"))
         self.context_view = QTextBrowser()
         layout.addWidget(self.context_view, 1)
-        self.btn_generate = QPushButton("Generate Plan")
-        self.btn_generate.clicked.connect(self._on_generate)
-        layout.addWidget(self.btn_generate)
+        self.btn_run = QPushButton("Adapt plan" if self.adapt_mode else "Generate Plan")
+        self.btn_run.clicked.connect(self._on_run)
+        layout.addWidget(self.btn_run)
         return page
 
     # ------------------------------------------------------------------ #
@@ -321,7 +333,7 @@ class PlanningWindow(QDialog):
         self._collect_all()
         self.stack.setCurrentIndex(index)
         self.step_label.setText(
-            f"Step {index + 1} of {len(STEP_TITLES)} — {STEP_TITLES[index]}"
+            f"Step {index + 1} of {len(self._step_titles)} — {self._step_titles[index]}"
         )
         if (
             index == _REVIEW_STEP
@@ -346,7 +358,7 @@ class PlanningWindow(QDialog):
         self.btn_rerun.setEnabled(not busy)
         self.input_summary.setEnabled(not busy)
         self.questions_container.setEnabled(not busy)
-        self.btn_generate.setEnabled(not busy and self._review_done)
+        self.btn_run.setEnabled(not busy and self._review_done)
 
     # ------------------------------------------------------------------ #
     # Load / collect                                                       #
@@ -429,15 +441,21 @@ class PlanningWindow(QDialog):
         row = self.events_table.rowCount()
         self.events_table.insertRow(row)
 
+        # While adapting, the plan target is fixed: no row can change it.
+        is_target = bool(event.get("target"))
         target = QTableWidgetItem()
-        target.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+        target_flags = Qt.ItemFlag.ItemIsEnabled
+        if not self.adapt_mode:
+            target_flags |= Qt.ItemFlag.ItemIsUserCheckable
+        target.setFlags(target_flags)
         target.setCheckState(
-            Qt.CheckState.Checked if event.get("target") else Qt.CheckState.Unchecked
+            Qt.CheckState.Checked if is_target else Qt.CheckState.Unchecked
         )
         self.events_table.setItem(row, _COL_TARGET, target)
-        self.events_table.setItem(
-            row, _COL_NAME, QTableWidgetItem(event.get("name", ""))
-        )
+        name = QTableWidgetItem(event.get("name", ""))
+        if self.adapt_mode and is_target:
+            name.setFlags(name.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        self.events_table.setItem(row, _COL_NAME, name)
 
         date_edit = QDateEdit()
         date_edit.setCalendarPopup(True)
@@ -446,6 +464,7 @@ class PlanningWindow(QDialog):
         date_edit.setDate(
             parsed if parsed.isValid() else QDate.currentDate().addMonths(3)
         )
+        date_edit.setEnabled(not (self.adapt_mode and is_target))
         self.events_table.setCellWidget(row, _COL_DATE, date_edit)
 
         priority = QComboBox()
@@ -460,8 +479,22 @@ class PlanningWindow(QDialog):
 
     def _remove_event_row(self) -> None:
         row = self.events_table.currentRow()
-        if row >= 0:
-            self.events_table.removeRow(row)
+        if row < 0:
+            return
+        target = self.events_table.item(row, _COL_TARGET)
+        if (
+            self.adapt_mode
+            and target is not None
+            and target.checkState() == Qt.CheckState.Checked
+        ):
+            QMessageBox.information(
+                self,
+                "Plan target",
+                "The plan target can't be changed while adapting; start a new plan "
+                "via Plan… instead.",
+            )
+            return
+        self.events_table.removeRow(row)
 
     def _on_event_item_changed(self, item: QTableWidgetItem) -> None:
         if self._updating_targets or item.column() != _COL_TARGET:
@@ -512,7 +545,9 @@ class PlanningWindow(QDialog):
             "this may take a minute…"
         )
         self.review_status.setStyleSheet("color: grey; font-style: italic;")
-        worker = PlanningReviewWorker(copy.deepcopy(self.goals), self.activity_client)
+        worker = PlanningReviewWorker(
+            copy.deepcopy(self.goals), self.activity_client, self.adapt_mode
+        )
         worker.finished.connect(self._on_review_finished)
         worker.error_occurred.connect(self._on_review_error)
         self._review_worker = worker
@@ -594,14 +629,14 @@ class PlanningWindow(QDialog):
             )
         return None
 
-    def _on_generate(self) -> None:
+    def _on_run(self) -> None:
         self._collect_all()
         if not self._review_done:
             return
         if problem := self._validate_target():
             QMessageBox.warning(self, "Plan target missing", problem)
             return
-        if PLAN_ORIGINAL_PATH.exists():
+        if not self.adapt_mode and PLAN_ORIGINAL_PATH.exists():
             confirm = QMessageBox.question(
                 self,
                 "Regenerate plan?",
@@ -614,7 +649,7 @@ class PlanningWindow(QDialog):
             if confirm != QMessageBox.StandardButton.Yes:
                 return
         save_goals(self.goals)
-        self.generate_requested = True
+        self.run_requested = True
         self.accept()
 
     def _on_save_close(self) -> None:

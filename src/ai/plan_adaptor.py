@@ -38,14 +38,18 @@ _SYSTEM_BLOCKS: list[Any] = [
 _USER_PROMPT = """\
 Today's date is {today}. Use this as your reference for past vs future.
 
-Here is the original training plan:
+Here is the current training plan (it may already be an adaptation of the original plan):
 
-{original_plan}
+{plan_text}
 
 {current_profile_section}
 If a "Current planning context (live)" section appears above, treat its values as authoritative \
-over the original plan's "Plan parameters" section where the two disagree (e.g. FTP, availability, \
-events) — the plan's parameters are a snapshot from when the plan was generated and may be stale.
+over the plan's parameters section where the two disagree (e.g. FTP, availability, \
+events) — the plan's parameters are a snapshot from when the plan was generated or last \
+adapted and may be stale.
+Treat the background and the clarification answers as the athlete's current situation, including \
+periods without training (holidays, travel, illness) and schedule changes: never schedule a \
+session in a period the athlete can't train.
 
 {log_section}
 Please:
@@ -65,7 +69,7 @@ Begin the adapted plan with a short "Adaptation Notes" section summarising your 
 the full plan."""
 
 
-def _build_log_section(today: datetime.date) -> str:
+def build_session_log(today: datetime.date) -> str:
     snapshot = load_snapshot()
     today_iso = today.isoformat()
     past = [
@@ -88,34 +92,40 @@ def _build_log_section(today: datetime.date) -> str:
     return "\n".join(lines) + "\n\n"
 
 
-def _build_user_prompt(original_plan: str, today: str, goals: dict) -> str:
+def _build_user_prompt(plan_text: str, today: str, goals: dict) -> str:
     return _USER_PROMPT.format(
         today=today,
         tomorrow=(
             datetime.date.fromisoformat(today) + datetime.timedelta(days=1)
         ).isoformat(),
-        original_plan=original_plan,
+        plan_text=plan_text,
         current_profile_section=render_planning_context(
             goals,
             "Current planning context (live)",
             datetime.date.fromisoformat(today),
         ),
-        log_section=_build_log_section(datetime.date.fromisoformat(today)),
+        log_section=build_session_log(datetime.date.fromisoformat(today)),
         weeks=ACTIVITY_HISTORY_WEEKS,
     )
 
 
-def adapt_plan(activity_client: IntervalsClient) -> str:
-    if not PLAN_ORIGINAL_PATH.exists():
-        raise FileNotFoundError(
-            "No original plan found. Generate a plan first using the Training tab."
-        )
+def current_plan_text() -> str:
+    # Adapting the latest adapted plan keeps earlier adaptations; a new plan
+    # deletes plan_adapted.md, so this falls back to the new original.
+    for path in (PLAN_ADAPTED_PATH, PLAN_ORIGINAL_PATH):
+        if path.exists():
+            return path.read_text()
+    raise FileNotFoundError(
+        "No original plan found. Generate a plan first using the Training tab."
+    )
 
-    original_plan = PLAN_ORIGINAL_PATH.read_text()
+
+def adapt_plan(activity_client: IntervalsClient) -> str:
+    plan_text = current_plan_text()
     today = datetime.date.today().isoformat()
     current_goals = load_goals()
     client = get_client()
-    prompt = _build_user_prompt(original_plan, today, current_goals)
+    prompt = _build_user_prompt(plan_text, today, current_goals)
     messages: list[Any] = [
         {
             "role": "user",

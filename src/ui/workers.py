@@ -12,9 +12,14 @@ from src.ai.plan_generator import (
     generate_sessions,
     clear_derived_plan_data,
 )
-from src.ai.plan_adaptor import adapt_plan, adapt_sessions
+from src.ai.plan_adaptor import (
+    adapt_plan,
+    adapt_sessions,
+    build_session_log,
+    current_plan_text,
+)
 from src.ai.chat_session import ChatSession
-from src.ai.planning_review import run_planning_review
+from src.ai.planning_review import AdaptContext, run_planning_review
 from src.ai.tools import TOOLS, TOOL_STATUS_MESSAGES, execute_tools
 from src.constants import AI_MODEL
 from src.data.calendar import sync_calendar, upload_current_sessions
@@ -94,14 +99,24 @@ class PlanningReviewWorker(QThread):
     finished = pyqtSignal(object)
     error_occurred = pyqtSignal(str)
 
-    def __init__(self, goals: dict, activity_client: IntervalsClient):
+    def __init__(
+        self, goals: dict, activity_client: IntervalsClient, adapt_mode: bool = False
+    ):
         super().__init__()
         self.goals = goals
         self.activity_client = activity_client
+        self.adapt_mode = adapt_mode
 
     def run(self) -> None:
         try:
-            review = run_planning_review(self.goals, self.activity_client)
+            adapt = None
+            if self.adapt_mode:
+                # The review judges adherence from the session log, so the
+                # snapshot must be current.
+                today = datetime.date.today()
+                sync_calendar(self.activity_client, today)
+                adapt = AdaptContext(current_plan_text(), build_session_log(today))
+            review = run_planning_review(self.goals, self.activity_client, adapt)
         except Exception as exc:
             logger.exception("planning review failed")
             self.error_occurred.emit(str(exc))

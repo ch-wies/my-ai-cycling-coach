@@ -138,7 +138,7 @@ def _build_plan_prompt(goals: dict, today: datetime.date) -> str:
 
 {context}
 
-The weekly availability table is binding: never schedule a session on a rest day or longer than that day's maximum duration. Treat the recent-training summary and the clarification answers as the athlete's current situation.
+The weekly availability table is binding: never schedule a session on a rest day or longer than that day's maximum duration. Treat the recent-training summary and the clarification answers as the athlete's current situation. Periods without training (holidays, travel, illness) and schedule changes mentioned in the background or the answers are binding: never schedule a session in a period the athlete can't train.
 
 ## Indoor and outdoor
 Indoor or outdoor is decided per session, not per weekday:

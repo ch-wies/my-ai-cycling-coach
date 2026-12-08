@@ -3,7 +3,7 @@
 from contextlib import ExitStack
 from unittest.mock import Mock, patch
 
-from src.ai.planning_review import PlanningReview
+from src.ai.planning_review import AdaptContext, PlanningReview
 from src.ui.workers import (
     CalendarSyncWorker,
     PlanAdaptorWorker,
@@ -169,3 +169,53 @@ class TestPlanningReviewWorker:
             worker.run()
 
         assert captured == {"error": "boom"}
+
+    def test_plan_mode_does_not_sync(self) -> None:
+        sync = Mock()
+        review = PlanningReview(history_summary="s", questions=[])
+        worker = PlanningReviewWorker({}, activity_client=None)  # type: ignore[arg-type]
+        with (
+            patch("src.ui.workers.sync_calendar", sync),
+            patch("src.ui.workers.run_planning_review", return_value=review) as run,
+        ):
+            worker.run()
+        sync.assert_not_called()
+        assert run.call_args.args[2] is None
+
+    def test_adapt_mode_syncs_then_reviews_with_plan_and_log(self) -> None:
+        manager = Mock()
+        manager.run_planning_review.return_value = PlanningReview("s", [])
+        worker = PlanningReviewWorker(
+            {},
+            activity_client=None,  # type: ignore[arg-type]
+            adapt_mode=True,
+        )
+        with (
+            patch("src.ui.workers.sync_calendar", manager.sync_calendar),
+            patch("src.ui.workers.run_planning_review", manager.run_planning_review),
+            patch("src.ui.workers.current_plan_text", return_value="current plan"),
+            patch("src.ui.workers.build_session_log", return_value="log"),
+        ):
+            worker.run()
+        names = [c[0] for c in manager.mock_calls]
+        assert names.index("sync_calendar") < names.index("run_planning_review")
+        adapt = manager.run_planning_review.call_args.args[2]
+        assert adapt == AdaptContext(plan_text="current plan", session_log="log")
+
+    def test_adapt_mode_sync_failure_emits_error(self) -> None:
+        captured: dict = {}
+        worker = PlanningReviewWorker(
+            {},
+            activity_client=None,  # type: ignore[arg-type]
+            adapt_mode=True,
+        )
+        worker.finished.connect(lambda r: captured.setdefault("finished", r))
+        worker.error_occurred.connect(lambda err: captured.setdefault("error", err))
+        review = Mock()
+        with (
+            patch("src.ui.workers.sync_calendar", side_effect=RuntimeError("offline")),
+            patch("src.ui.workers.run_planning_review", review),
+        ):
+            worker.run()
+        assert captured == {"error": "offline"}
+        review.assert_not_called()

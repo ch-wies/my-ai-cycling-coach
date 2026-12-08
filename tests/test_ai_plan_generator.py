@@ -185,6 +185,11 @@ class TestBuildPlanPrompt:
         assert "Longest indoor ride: 120 min" in prompt
         assert "respect the indoor/outdoor setting" not in prompt
 
+    def test_periods_without_training_are_binding(self) -> None:
+        prompt = _build_plan_prompt(GOALS, TODAY)
+        assert "Periods without training" in prompt
+        assert "never schedule a session in a period" in prompt
+
     def test_raises_without_target(self) -> None:
         goals = {**GOALS, "events": []}
         with pytest.raises(ValueError, match="target"):
