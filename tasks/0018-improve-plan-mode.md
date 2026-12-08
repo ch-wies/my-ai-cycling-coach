@@ -1,6 +1,6 @@
 ---
 title: Improve plan mode
-status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -23,20 +23,20 @@ Both parts are deliberately kept in one story: the question round plugs into the
 
 <!-- Checklist of concrete, verifiable outcomes. -->
 
-- [ ] A modal planning window, opened from the Training tab, guides the user through the six steps listed under Technical Decisions; each step can be navigated back and forth, and the window can be saved and closed without generating a plan.
-- [ ] The Athlete step and the tab's quick-edit subset capture the date of the last FTP test (optional); the shared context renderer shows it next to the FTP together with its age in weeks, computed at render time.
-- [ ] The generation prompt schedules a baseline FTP test at the start of the plan only if the FTP test date is empty or more than 6 weeks before the plan start; otherwise the first test is at the first phase transition. The existing "no test within 2 weeks of the target event" rule stays.
-- [ ] Availability is captured per weekday (rest, or max duration in minutes plus indoor / outdoor / either).
-- [ ] Season is captured as a list of events (name, date, priority A/B/C, description) with exactly one marked as the plan target; generation is blocked with a clear message if no target is set or the target date is not in the future.
-- [ ] Reaching the AI review step runs the question-round call (with the read-only activity tools) in a background worker; the step shows a busy state, surfaces errors, and then shows an editable, dated recent-training summary and at most 5 questions, each answerable or skippable.
-- [ ] Generating a plan is only possible after the AI review step has completed in the current planning session.
-- [ ] The review step shows the rendered planning context exactly as it is sent to the model, and generation keeps the existing confirmation before replacing an existing plan.
-- [ ] Plan generation remains a single call without tools; its prompt is built from the shared context renderer, and the plan targets the marked event, scheduling events before it into the plan and treating later events as context only.
-- [ ] The header saved into `plan_original.md`, the adaptor's live profile section and the chat system prompt all use the shared context renderer, so availability, events, background, history summary and answered questions are visible to all three flows.
-- [ ] The Training tab shows only the quick-edit subset: age, weight, current FTP, FTP test date, max HR (editable); target event name, event date, weeks to event, main goal (read-only). Editing them updates only those fields in the store.
-- [ ] Editing in the tab never erases fields that only the window edits (partial updates); after the window closes, the tab reflects the stored values.
-- [ ] An existing `goals.json` in the old format is converted on load: `event_name`/`event_date` become a single event marked as the plan target, `additional_notes` becomes the Background text verbatim; athlete fields keep their keys so the existing activity tools keep working.
-- [ ] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
+- [x] A modal planning window, opened from the Training tab, guides the user through the six steps listed under Technical Decisions; each step can be navigated back and forth, and the window can be saved and closed without generating a plan.
+- [x] The Athlete step and the tab's quick-edit subset capture the date of the last FTP test (optional); the shared context renderer shows it next to the FTP together with its age in weeks, computed at render time.
+- [x] The generation prompt schedules a baseline FTP test at the start of the plan only if the FTP test date is empty or more than 6 weeks before the plan start; otherwise the first test is at the first phase transition. The existing "no test within 2 weeks of the target event" rule stays.
+- [x] Availability is captured per weekday (rest, or max duration in minutes plus indoor / outdoor / either).
+- [x] Season is captured as a list of events (name, date, priority A/B/C, description) with exactly one marked as the plan target; generation is blocked with a clear message if no target is set or the target date is not in the future.
+- [x] Reaching the AI review step runs the question-round call (with the read-only activity tools) in a background worker; the step shows a busy state, surfaces errors, and then shows an editable, dated recent-training summary and at most 5 questions, each answerable or skippable.
+- [x] Generating a plan is only possible after the AI review step has completed in the current planning session.
+- [x] The review step shows the rendered planning context exactly as it is sent to the model, and generation keeps the existing confirmation before replacing an existing plan.
+- [x] Plan generation remains a single call without tools; its prompt is built from the shared context renderer, and the plan targets the marked event, scheduling events before it into the plan and treating later events as context only.
+- [x] The header saved into `plan_original.md`, the adaptor's live profile section and the chat system prompt all use the shared context renderer, so availability, events, background, history summary and answered questions are visible to all three flows.
+- [x] The Training tab shows only the quick-edit subset: age, weight, current FTP, FTP test date, max HR (editable); target event name, event date, weeks to event, main goal (read-only). Editing them updates only those fields in the store.
+- [x] Editing in the tab never erases fields that only the window edits (partial updates); after the window closes, the tab reflects the stored values.
+- [x] An existing `goals.json` in the old format is converted on load: `event_name`/`event_date` become a single event marked as the plan target, `additional_notes` becomes the Background text verbatim; athlete fields keep their keys so the existing activity tools keep working.
+- [x] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
 
 ## Technical Decisions
 
@@ -202,3 +202,7 @@ Implemented as drafted. The deviations and the decisions the story left open are
 - **Pending (Part 2):** the adaptation part of step 5 (run Adapt and check it sees the context). This needs a few days of riding, so the story stays `in-progress`.
 
 **Part 2 status (2026-12-08):** the adaptation check (step 5) waits for the new v6 story that runs Adapt through the planning window with an AI review. The athlete runs the adaptation once for both stories' checks.
+
+**Manual verification, Part 2** (2026-12-08; checks run and reported by the athlete): the adaptation, run through the new adapt flow of story 0021, respected the planning context. A fictive holiday week entered in Background got no sessions, and the review questions related to the plan in progress. With the chat part of step 5 verified in Part 1, the whole Test Plan is verified, except step 1 (old `goals.json` conversion, covered by automated tests; see the Status note above).
+
+**Status:** done.

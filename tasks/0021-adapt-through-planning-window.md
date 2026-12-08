@@ -1,6 +1,6 @@
 ---
 title: Adapt the plan through the planning window, with an AI review
-status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6     # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -20,15 +20,15 @@ Found during the manual verification of 0017/0018 (Part 2, 2026-12-08). The athl
 
 ## Acceptance Criteria
 
-- [ ] The Training tab's Adapt button opens the planning window in **adapt mode**. Adapting is only possible through that window; there is no direct adaptation path any more. The existing pre-checks stay (a plan exists, a plan target is set).
-- [ ] Adapt mode has the same steps as plan mode (Athlete, Availability, Season, Background, AI review, Review & adapt), prefilled from `goals.json`. The window title and the final button say "Adapt plan"; no "regenerate" confirmation appears.
-- [ ] In adapt mode the plan target row is locked: its name, date and target checkbox can't be changed, and the row can't be removed. No other row can become the target. Other events can still be added, edited and removed.
-- [ ] The AI review in adapt mode works like in plan mode (history summary + at most 5 questions, stored in `goals.json`, replacing the previous ones). In addition it sees the current plan and the session log (completed / missed sessions from a fresh calendar sync), and its questions focus on what changed and why sessions were missed. "Adapt plan" is enabled only after a review in this window session, as in plan mode.
-- [ ] Adaptation builds on the **current plan**: the latest adapted plan if one exists, otherwise the original plan. Week numbers and the plan start stay anchored to the original plan's generation date (unchanged).
-- [ ] The adaptation prompt states that the background and the clarification answers describe the athlete's current situation, including periods without training and schedule changes, and that no session is planned in a period the athlete can't train.
-- [ ] The Background hint mentions periods without training (holidays, travel) and schedule changes, in both modes. The generation prompt also respects such periods.
-- [ ] Cancel discards edits and Save & close saves them without adapting, in adapt mode as in plan mode.
-- [ ] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
+- [x] The Training tab's Adapt button opens the planning window in **adapt mode**. Adapting is only possible through that window; there is no direct adaptation path any more. The existing pre-checks stay (a plan exists, a plan target is set).
+- [x] Adapt mode has the same steps as plan mode (Athlete, Availability, Season, Background, AI review, Review & adapt), prefilled from `goals.json`. The window title and the final button say "Adapt plan"; no "regenerate" confirmation appears.
+- [x] In adapt mode the plan target row is locked: its name, date and target checkbox can't be changed, and the row can't be removed. No other row can become the target. Other events can still be added, edited and removed.
+- [x] The AI review in adapt mode works like in plan mode (history summary + at most 5 questions, stored in `goals.json`, replacing the previous ones). In addition it sees the current plan and the session log (completed / missed sessions from a fresh calendar sync), and its questions focus on what changed and why sessions were missed. "Adapt plan" is enabled only after a review in this window session, as in plan mode.
+- [x] Adaptation builds on the **current plan**: the latest adapted plan if one exists, otherwise the original plan. Week numbers and the plan start stay anchored to the original plan's generation date (unchanged).
+- [x] The adaptation prompt states that the background and the clarification answers describe the athlete's current situation, including periods without training and schedule changes, and that no session is planned in a period the athlete can't train.
+- [x] The Background hint mentions periods without training (holidays, travel) and schedule changes, in both modes. The generation prompt also respects such periods.
+- [x] Cancel discards edits and Save & close saves them without adapting, in adapt mode as in plan mode.
+- [x] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
 
 ## Technical Decisions
 
@@ -144,4 +144,16 @@ Implemented as drafted. The manual part is pending (see Status), so the story st
   - closing without running starts nothing; with `run_requested` the `PlanAdaptorWorker` is created and started.
 - No billed API calls were made.
 
-**Status:** the manual Test Plan (a real adaptation, ≈ $0.45–0.80) is pending. The athlete runs it once, together with the adaptation checks of 0017 (step 5) and 0018 (step 5).
+**Manual verification** (2026-12-08; checks run and reported by the athlete, numbers from `app.log`):
+- Adapt opened the window in adapt mode with the right labels.
+- The review's questions related to the plan in progress.
+- The adapted plan has no sessions in the fictive holiday week entered in Background.
+- The sessions were synced to intervals.icu: the upload deleted 59 unpaired future app events, kept 1 and uploaded 56.
+- Cost:
+  - review: 2 turns, 1,229 output tokens, ≈ $0.05;
+  - adaptation: 2 turns, ~10,800 output tokens, ≈ $0.15;
+  - session list: 11,853 input / 25,464 output tokens, ≈ $0.28;
+  - total ≈ $0.48.
+- Confirmed afterwards by the athlete: the target row was locked; the manual intervals.icu entry is untouched; the chat knows the new answers. The optional step 5 (second adaptation) was not run. `current_plan_text()` covers building on an adapted plan in the automated tests.
+
+**Status:** done. All acceptance criteria are met, and the automated and manual Test Plan are verified (the optional step 5 was skipped).

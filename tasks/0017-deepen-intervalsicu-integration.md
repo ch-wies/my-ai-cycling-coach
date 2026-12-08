@@ -1,6 +1,6 @@
 ---
 title: Deepen intervals.icu integration
-status: in-progress   # see tasks/WORKFLOW.md for the lifecycle
+status: done   # see tasks/WORKFLOW.md for the lifecycle
 release: v6       # see tasks/WORKFLOW.md; can be set before status: ready
 ---
 
@@ -23,18 +23,18 @@ Pull (session state) and push (plan upload) are kept in one story on purpose: th
 
 <!-- Checklist of concrete, verifiable outcomes. -->
 
-- [ ] Session lists (generation and adaptation) are produced through a forced `submit_sessions` tool call with a validated schema; each session's workout is written in intervals.icu workout-builder syntax.
-- [ ] After a plan is generated, the previous plan's unpaired future app events are deleted from intervals.icu and all new sessions are uploaded as structured workouts, each with a unique app `external_id`, without a confirmation dialog.
-- [ ] Plans start on the day after planning: a generated plan's first session date is tomorrow at the earliest, and its week count is measured from tomorrow.
-- [ ] Adapting requires a plan target: without one, Adapt Plan asks the user to set one in Plan… before any API call, and the session-list prompt fails instead of guessing dates.
-- [ ] The planning window, Training tab and prompts word the plan target so that it can be a race or a goal date (e.g. "End of winter FTP block").
-- [ ] After a plan is adapted, the app's unpaired events dated tomorrow or later are replaced by the adapted sessions; today's and past events, events already paired with an activity and events not created by the app are never modified or deleted.
-- [ ] If the upload fails after a successful generation/adaptation, the plan and the local session files are still saved, the user gets a warning, and a "Sync" action retries the upload (idempotent).
-- [ ] At startup (in a background worker) and on "Sync", the app fetches its events and their paired activities from intervals.icu and stores them as the calendar snapshot; the UI stays responsive, and a failed sync (e.g. intervals.icu unreachable) keeps the last snapshot and shows a status message instead of breaking the Training tab. *(Narrowed 2026-12-07, see Verification findings: starting the whole app offline is out of scope.)*
-- [ ] The Sessions table is built from the calendar snapshot and shows, per session: date, week, phase, name, duration, status (completed / missed / today / planned) and the date of the paired activity. Moving or editing a workout in intervals.icu is reflected after the next sync. Selecting a session shows its full description (purpose + workout).
-- [ ] The Completed/Comment columns, `sessions_log.json` and all code reading/writing it are removed; the adaptor's log section and the chat's session table are built from the calendar snapshot.
-- [ ] The adaptor syncs before it runs, so it sees the current calendar state.
-- [ ] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
+- [x] Session lists (generation and adaptation) are produced through a forced `submit_sessions` tool call with a validated schema; each session's workout is written in intervals.icu workout-builder syntax.
+- [x] After a plan is generated, the previous plan's unpaired future app events are deleted from intervals.icu and all new sessions are uploaded as structured workouts, each with a unique app `external_id`, without a confirmation dialog.
+- [x] Plans start on the day after planning: a generated plan's first session date is tomorrow at the earliest, and its week count is measured from tomorrow.
+- [x] Adapting requires a plan target: without one, Adapt Plan asks the user to set one in Plan… before any API call, and the session-list prompt fails instead of guessing dates.
+- [x] The planning window, Training tab and prompts word the plan target so that it can be a race or a goal date (e.g. "End of winter FTP block").
+- [x] After a plan is adapted, the app's unpaired events dated tomorrow or later are replaced by the adapted sessions; today's and past events, events already paired with an activity and events not created by the app are never modified or deleted.
+- [x] If the upload fails after a successful generation/adaptation, the plan and the local session files are still saved, the user gets a warning, and a "Sync" action retries the upload (idempotent).
+- [x] At startup (in a background worker) and on "Sync", the app fetches its events and their paired activities from intervals.icu and stores them as the calendar snapshot; the UI stays responsive, and a failed sync (e.g. intervals.icu unreachable) keeps the last snapshot and shows a status message instead of breaking the Training tab. *(Narrowed 2026-12-07, see Verification findings: starting the whole app offline is out of scope.)*
+- [x] The Sessions table is built from the calendar snapshot and shows, per session: date, week, phase, name, duration, status (completed / missed / today / planned) and the date of the paired activity. Moving or editing a workout in intervals.icu is reflected after the next sync. Selecting a session shows its full description (purpose + workout).
+- [x] The Completed/Comment columns, `sessions_log.json` and all code reading/writing it are removed; the adaptor's log section and the chat's session table are built from the calendar snapshot.
+- [x] The adaptor syncs before it runs, so it sees the current calendar state.
+- [x] `ruff check .`, `ruff format .`, `mypy ./` and `pytest` pass.
 
 ## Technical Decisions
 
@@ -262,3 +262,12 @@ Implemented as drafted, built on the probe results below. Every decision the sto
 - **Pending (Part 2, after some rides):** step 3 (completed/missed after a sync), step 4 (moved workout), step 5 (Adapt replaces only future unpaired app events), step 7 (chat adherence). Until then the story stays `in-progress`.
 
 **Part 2 status (2026-12-08):** steps 3/4 are open, after the first ride. Step 5 (Adapt) is postponed by the athlete's decision: Adapt will be reworked in a new v6 story (Adapt runs through the planning window with an AI review). The adaptation is then run once for both stories' checks. Step 7 (chat adherence) is open.
+
+**Part 2, step 5 (2026-12-08):** the adaptation ran through story 0021's flow. Unpaired future app events were replaced (59 deleted, 1 kept, 56 uploaded), and the sessions match the adapted plan in intervals.icu. The athlete confirmed that the manual intervals.icu entry is untouched, so step 5 is verified. Steps 3, 4 and 7 remain open.
+
+**Part 2, steps 3, 4 and 7 (checks run and reported by the athlete):**
+- step 3: a paired ride shows as completed with its activity date after Sync, and a skipped past session as missed;
+- step 4: a workout moved in intervals.icu shows its new date with the same week after Sync;
+- step 7: the chat answers adherence questions from the completed/missed data.
+
+**Status:** done. All acceptance criteria are met (the offline-start criterion was narrowed on 2026-12-07, see Verification findings). The whole Test Plan is verified, except step 6, which was dropped.
